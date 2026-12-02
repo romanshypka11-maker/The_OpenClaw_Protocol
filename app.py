@@ -1,10 +1,9 @@
 """Streamlit UI. Requires a running local Ollama server and downloaded models."""
-import hashlib
-import json
 import streamlit as st
 import ollama
 from openclaw import config
-from openclaw.agent import run_turn
+from openclaw.agent import run_turn, emit
+from openclaw.tools import execute_tool
 from openclaw.memory import MemoryStore
 from openclaw.storage import Store
 
@@ -24,23 +23,32 @@ except Exception as exc:
     st.error(f'Не вдалося створити локальні сховища: {type(exc).__name__}: {exc}')
     st.stop()
 
-for k,v in {'history':[], 'events':[], 'proactive_key':None, 'proactive_message':None, 'memory_notifications':[], 'retrieval_warning':False}.items():
+for k,v in {'history':[], 
+            'events':[], 
+            'memory_notifications':[], 
+            'retrieval_warning':False}.items():
     if k not in st.session_state: st.session_state[k]=v
 
-def update_proactive(force=False):
-    pending = [t for t in store.list_tasks() if not t['done']]
+def update_proactive():
+    pending = [task for task in store.list_tasks() if not task['done']]
+
     if not pending:
-        st.session_state.proactive_message=None
-        st.session_state.proactive_key=None
         return
-    task = pending[0]
-    key = hashlib.sha256(f"{task['id']}:{task['title']}".encode()).hexdigest()
-    if force or key != st.session_state.proactive_key:
-        st.session_state.proactive_key=key
-        # Deterministic and non-invasive: suggest, never perform search without consent.
-        st.session_state.proactive_message=f"Бачу незавершену задачу «{task['title']}». Хочеш, я допоможу з нею?"
-        st.session_state.events.append({'type':'proactive_check', 'task_id':task['id'], 'message':st.session_state.proactive_message})
-        st.session_state.history.append({'role':'assistant','content':st.session_state.proactive_message})
+
+    message = (
+        f"У тебе є незавершені задачі ({len(pending)}). "
+        "Якщо хочеш, обери на дошці, з якою я можу допомогти."
+    )
+
+    st.session_state.events.append({
+        'type': 'proactive_check',
+        'message': message,
+    })
+
+    st.session_state.history.append({
+        'role': 'assistant',
+        'content': message,
+    })
 
 if not st.session_state.get('boot_checked'):
     st.session_state.boot_checked=True
@@ -55,9 +63,11 @@ with st.sidebar:
         user_info=st.text_area('Профіль користувача', value=saved.get('user_info',''), height=75)
         agent_name=st.text_input('Ім’я агента', value=saved.get('agent_name','Luma'))
         agent_role=st.text_input('Роль агента', value=saved.get('agent_role','Personal assistant'))
-        instructions=st.text_area('Системні інструкції', value=saved.get('instructions','Відповідай українською, дружньо та стисло.'),height=100)
+        instructions=st.text_area('Системні інструкції', value=saved.get('instructions',
+                                                                         'Відповідай українською, дружньо та стисло.'),height=100)
         if st.form_submit_button('Зберегти налаштування',use_container_width=True):
-            store.save_settings({'user_name':user_name,'user_info':user_info,'agent_name':agent_name,'agent_role':agent_role,'instructions':instructions})
+            store.save_settings({'user_name':user_name,'user_info':user_info,'agent_name':agent_name,
+                                 'agent_role':agent_role,'instructions':instructions})
             st.success('Збережено. Налаштування застосуються до наступного запиту.')
     st.divider()
     st.caption(f'LLM: {config.CHAT_MODEL}\n\nEmbeddings: {config.EMBED_MODEL}\n\nOllama: {config.OLLAMA_HOST}')
@@ -87,7 +97,8 @@ with chat_tab:
                 st.session_state.history.extend([{'role':'user','content':prompt},{'role':'assistant','content':result['reply']}])
                 st.session_state.retrieval_warning=result['retrieval_failed']
                 if result['memory_saved']: st.session_state.memory_notifications.append(result['memory_saved'])
-                if result['task_changed']: update_proactive()
+                if result['completed_tasks']: 
+                    update_proactive()
                 st.rerun()
         if st.button('Очистити поточний чат'):
             st.session_state.history=[]
@@ -97,11 +108,91 @@ with chat_tab:
         tasks=store.list_tasks()
         if not tasks: st.caption('Поки немає задач. Попроси агента додати першу.')
         for task in tasks:
-            st.markdown(f"{'✅' if task['done'] else '⬜'} **#{task['id']}** {task['title']}")
+            task_col, action_col = st.columns([4, 1])
+            with task_col:
+                icon = '✅' if task['done'] else '⬜'
+                st.markdown(f"{icon} **#{task['id']}** {task['title']}")
+            with action_col:
+                if not task['done'] and st.button('Завершити', key=f"complete_{task['id']}"):
+                    args = {'task_id': task['id']}
+                    result = execute_tool('mark_task_done', args, store)
+                    emit(st.session_state.events, 'tool_call', name='mark_task_done',
+                         arguments=args, result=result, source='task_board')
+                    if result.get('status') == 'success':
+                        completed = result['task']
+                        if completed.get('already_done'):
+                            message = f"Задача #{completed['id']} «{completed['title']}» вже була завершена."
+                        else:
+                            message = f"Задачу #{completed['id']} «{completed['title']}» завершено."
+                        st.session_state.history.append({'role': 'assistant', 'content': message})
+                        if not completed.get('already_done'):
+                            update_proactive()
+                        st.rerun()
+                    else:
+                        st.error('Не вдалося завершити задачу. Перевір журнал подій.')
         st.caption('Агент додає й завершує задачі через чат. Дані зберігаються в SQLite.')
-        with st.expander('Запропонувати допомогу ще раз'):
-            if st.button('Перевірити задачі'):
-                update_proactive(force=True); st.rerun()
+        with st.expander('Отримати допомогу із задачею'):
+            pending_tasks = [task for task in tasks if not task['done']]
+
+            if not pending_tasks:
+                st.caption('Немає незавершених задач.')
+            else:
+                task_titles = {
+                    task['id']: task['title']
+                    for task in pending_tasks
+                }
+
+                selected_task_id = st.selectbox(
+                    'Обери задачу',
+                    options=list(task_titles.keys()),
+                    index=None,
+                    placeholder='Вибери незавершену задачу',
+                    format_func=lambda task_id: (
+                        f"#{task_id} — {task_titles[task_id]}"
+                    ),
+                )
+
+                if st.button('Попросити допомогу'):
+                    if selected_task_id is None:
+                        st.warning('Спочатку обери задачу.')
+                    else:
+                        # Ще раз читаємо задачі, щоб перевірити актуальний статус.
+                        current_pending = [
+                            task for task in store.list_tasks()
+                            if not task['done']
+                        ]
+
+                        selected_task = next(
+                            (
+                                task for task in current_pending
+                                if task['id'] == selected_task_id
+                            ),
+                            None,
+                        )
+
+                        if selected_task is None:
+                            st.warning(
+                                'Ця задача вже недоступна або завершена. '
+                                'Онови сторінку та обери іншу.'
+                            )
+                        else:
+                            message = (
+                                f"Як я можу допомогти із задачею "
+                                f"«{selected_task['title']}»?"
+                            )
+
+                            st.session_state.events.append({
+                                'type': 'task_help_selected',
+                                'task_id': selected_task['id'],
+                                'message': message,
+                            })
+
+                            st.session_state.history.append({
+                                'role': 'assistant',
+                                'content': message,
+                            })
+
+                            st.rerun()
 
 with debug_tab:
     st.subheader('Under the Hood')
@@ -124,7 +215,10 @@ with debug_tab:
             c1.caption(f"ID: {record['id']} · {record['metadata'].get('created_at','')}")
             if c2.button('Видалити', key='mem_'+record['id']):
                 memory.delete(record['id']); st.rerun()
-    except Exception as e: st.warning(f'Помилка читання пам’яті: {type(e).__name__}: {e}')
+    except Exception as e: 
+        st.warning(
+            f'Помилка читання пам’яті: {type(e).__name__}: {e}'
+            )
     st.markdown('#### Журнал подій')
     if events:
         for i,e in reversed(list(enumerate(events[-100:]))):

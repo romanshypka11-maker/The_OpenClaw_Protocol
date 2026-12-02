@@ -9,15 +9,19 @@ class ListTasks(BaseModel):
 class CompleteTask(BaseModel):
     model_config = ConfigDict(extra='forbid')
     task_id: int = Field(gt=0, description='ID obtained from the task list')
+class CompleteTaskByTitle(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    title: str = Field(min_length=1, max_length=250, description='Exact title of the task to complete')
 class WebSearch(BaseModel):
     model_config = ConfigDict(extra='forbid')
     query: str = Field(min_length=2, max_length=300, description='Search query; do not include private profile or memory unless needed')
 
-SCHEMAS = {'add_task': AddTask, 'list_tasks': ListTasks, 'mark_task_done': CompleteTask, 'search_web': WebSearch}
+SCHEMAS = {'add_task': AddTask, 'list_tasks': ListTasks, 'mark_task_done': CompleteTask, 'complete_task_by_title': CompleteTaskByTitle, 'search_web': WebSearch}
 DESCRIPTIONS = {
     'add_task': 'Add a new to-do item only when the user requests it. Returns the created task.',
     'list_tasks': 'List the current to-do items including IDs and completion status. Use before marking a task if the ID is unknown.',
     'mark_task_done': 'Mark one existing task done using its ID. Ask for clarification if multiple tasks match. Do not mark tasks done without user intent.',
+    'complete_task_by_title': 'Complete an unfinished task by exact title only when the user clearly requests it. Multiple matches require clarification; no match means no completion.',
     'search_web': 'Search the public internet for information. Returns titles, URLs and snippets, not the full content of pages. Use when current information is needed.',
 }
 
@@ -40,6 +44,7 @@ def execute_tool(name, args, store, search_fn=web_search):
         if name == 'mark_task_done':
             task = store.mark_task_done(data['task_id'])
             return {'status':'success', 'task':task} if task else {'status':'error', 'message':'Task not found. Use list_tasks to find a valid task ID.'}
+        if name == 'complete_task_by_title': return store.complete_task_by_title(data['title'])
         if name == 'search_web': return {'status':'success', 'results':search_fn(data['query'])}
     except (ValidationError, ValueError) as exc:
         return {'status':'error', 'message':f'Invalid arguments: {str(exc)[:500]}'}

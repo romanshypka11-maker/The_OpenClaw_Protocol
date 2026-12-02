@@ -1,5 +1,6 @@
 """SQLite is the authoritative store for tasks and profile settings."""
 import sqlite3
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,6 +30,37 @@ class Store:
         with self._connect() as db:
             rows = db.execute('SELECT id, title, done, created_at FROM tasks ORDER BY done, id DESC LIMIT ?', (limit,)).fetchall()
         return [{**dict(row), 'done': bool(row['done'])} for row in rows]
+
+    def complete_task_by_title(self, title):
+        """Complete one exact normalized title atomically; never guess between duplicates."""
+        def normalize(value):
+            return ' '.join(unicodedata.normalize('NFKC', value).split()).casefold()
+
+        with self._connect() as db:
+            # Match and update under one write lock, so duplicate checks cannot race a writer.
+            db.execute('BEGIN IMMEDIATE')
+            rows = db.execute(
+                'SELECT id, title, done FROM tasks WHERE done = 0 ORDER BY id DESC'
+            ).fetchall()
+            target = normalize(title)
+            matches = [row for row in rows if normalize(row['title']) == target]
+            if not matches:
+                return {'status': 'error', 'message': (
+                    'No unfinished task with that exact title was found. '
+                    'Use list_tasks or ask for the exact title or ID.'
+                )}
+            if len(matches) > 1:
+                return {
+                    'status': 'error',
+                    'message': 'Several unfinished tasks match. Ask the user to choose an ID.',
+                    'candidates': [{'id': row['id'], 'title': row['title']} for row in matches[:10]],
+                    'match_count': len(matches),
+                }
+            row = matches[0]
+            db.execute('UPDATE tasks SET done = 1 WHERE id = ?', (row['id'],))
+            return {'status': 'success', 'task': {
+                'id': row['id'], 'title': row['title'], 'done': True, 'already_done': False,
+            }}
 
     def mark_task_done(self, task_id):
         with self._connect() as db:
