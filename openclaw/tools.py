@@ -1,0 +1,48 @@
+"""Tool schemas, argument validation, and explicit dispatch."""
+from pydantic import BaseModel, Field, ConfigDict, ValidationError
+
+class AddTask(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    title: str = Field(min_length=1, max_length=250, description='Task title')
+class ListTasks(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+class CompleteTask(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    task_id: int = Field(gt=0, description='ID obtained from the task list')
+class WebSearch(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    query: str = Field(min_length=2, max_length=300, description='Search query; do not include private profile or memory unless needed')
+
+SCHEMAS = {'add_task': AddTask, 'list_tasks': ListTasks, 'mark_task_done': CompleteTask, 'search_web': WebSearch}
+DESCRIPTIONS = {
+    'add_task': 'Add a new to-do item only when the user requests it. Returns the created task.',
+    'list_tasks': 'List the current to-do items including IDs and completion status. Use before marking a task if the ID is unknown.',
+    'mark_task_done': 'Mark one existing task done using its ID. Ask for clarification if multiple tasks match. Do not mark tasks done without user intent.',
+    'search_web': 'Search the public internet for information. Returns titles, URLs and snippets, not the full content of pages. Use when current information is needed.',
+}
+
+def tool_definitions():
+    return [{'type':'function', 'function': {'name': name, 'description': DESCRIPTIONS[name], 'parameters': schema.model_json_schema()}} for name, schema in SCHEMAS.items()]
+
+def web_search(query):
+    from ddgs import DDGS
+    with DDGS(timeout=8) as search:
+        rows = list(search.text(query, max_results=5))
+    return [{'title': str(r.get('title', ''))[:250], 'url': str(r.get('href', '')), 'snippet': str(r.get('body', ''))[:500]} for r in rows]
+
+def execute_tool(name, args, store, search_fn=web_search):
+    if name not in SCHEMAS:
+        return {'status':'error', 'message':f'Unknown tool: {name}. Use only registered tools.'}
+    try:
+        data = SCHEMAS[name].model_validate(args).model_dump()
+        if name == 'add_task': return {'status':'success', 'task':store.add_task(data['title'])}
+        if name == 'list_tasks': return {'status':'success', 'tasks':store.list_tasks()}
+        if name == 'mark_task_done':
+            task = store.mark_task_done(data['task_id'])
+            return {'status':'success', 'task':task} if task else {'status':'error', 'message':'Task not found. Use list_tasks to find a valid task ID.'}
+        if name == 'search_web': return {'status':'success', 'results':search_fn(data['query'])}
+    except (ValidationError, ValueError) as exc:
+        return {'status':'error', 'message':f'Invalid arguments: {str(exc)[:500]}'}
+    except Exception as exc:
+        # Do not claim success if the network, DB, or provider fails.
+        return {'status':'error', 'message':f'Tool failed ({type(exc).__name__}); action was not confirmed.'}

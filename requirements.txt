@@ -1,0 +1,6 @@
+streamlit>=1.40,<2
+ollama>=0.4,<1
+chromadb>=0.5,<2
+pydantic>=2,<3
+ddgs>=9,<10
+pytest>=8,<10

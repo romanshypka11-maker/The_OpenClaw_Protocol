@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      OLLAMA_HOST: http://host.docker.internal:11434
+      OPENCLAW_DATA_DIR: /app/.data
+      OPENCLAW_CHAT_MODEL: qwen2.5:7b
+      OPENCLAW_EMBED_MODEL: nomic-embed-text
+    volumes:
+      - openclaw_data:/app/.data
+
+volumes:
+  openclaw_data:
