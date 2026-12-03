@@ -46,11 +46,11 @@ def memory_decision():
     return model_text(json.dumps({'should_save': False}))
 
 
-def run(client, store, events=None):
+def run(client, store, events=None, user_text='Знайди матеріали та виконай дію'):
     if events is None:
         events = []
     return agent.run_turn(client, 'fake', store, FakeMemory(), {}, [],
-                          'Знайди матеріали та виконай дію', events)
+                          user_text, events)
 
 
 def install_search_responses(monkeypatch, responses):
@@ -116,38 +116,33 @@ def test_later_successful_retry_renders_real_hits(tmp_path, monkeypatch):
     assert not any(e['type'] == 'search_answer_guard' for e in events)
 
 
-def test_guard_keeps_confirmed_task_changes_in_mixed_request(tmp_path, monkeypatch):
+def test_unrequested_writes_block_entire_mixed_batch(tmp_path, monkeypatch):
     install_search_responses(monkeypatch, [TimeoutError('offline')])
-    store = Store(tmp_path / 'db.sqlite3')
-    existing = store.add_task('Попередня')
+    store = Store(tmp_path / 'db.sqlite3'); existing = store.add_task('Попередня')
     calls = model_calls(tool_call('search_web', {'query': 'тести'}),
                         tool_call('add_task', {'title': 'Нова'}),
                         tool_call('mark_task_done', {'task_id': existing['id']}))
-    events = []
-    result = run(FakeClient(calls, model_text('Знайшов усі матеріали.'), memory_decision()), store, events)
-    assert 'Не вдалося виконати пошук' in result['reply']
-    assert 'Підтверджені дії:' in result['reply']
-    assert 'Додано задачу #2 «Нова»' in result['reply']
-    assert 'Позначити задачу #1 «Попередня» виконаною?' in result['reply']
-    assert 'Знайшов усі' not in result['reply']
-    assert result['completed_tasks'] == []
-    assert result['pending_action']['task_id'] == existing['id']
-    assert {t['title']: t['done'] for t in store.list_tasks()} == {'Нова': False, 'Попередня': False}
+    events=[]
+    result = run(FakeClient(calls, model_text('Ось декілька прикладів.'), memory_decision()), store, events)
+    assert 'Ось декілька прикладів.' in result['reply']
+    assert 'Пошук у цьому повідомленні не виконувався' in result['reply']
+    assert result['pending_action'] is None and result['completed_tasks'] == []
+    assert {t['title']:t['done'] for t in store.list_tasks()} == {'Попередня':False}
+    assert any(e['type']=='task_action_blocked' for e in events)
+    assert not any(e['type']=='tool_call' for e in events)
 
 
-def test_successful_action_remains_visible_if_ollama_fails_afterwards(tmp_path):
-    store = Store(tmp_path / 'db.sqlite3')
-    client = FakeClient(model_calls(tool_call('add_task', {'title': 'Нова'})),
-                        RuntimeError('Ollama offline'))
-    result = run(client, store)
-    assert 'Не вдалося отримати відповідь Ollama' in result['reply']
+def test_direct_addition_remains_visible_if_memory_decision_fails(tmp_path):
+    store = Store(tmp_path / 'db.sqlite3'); events = []
+    result = run(FakeClient(RuntimeError('Ollama offline')), store, events, user_text='Додай задачу: Нова')
     assert 'Додано задачу #1 «Нова»' in result['reply']
     assert store.list_tasks()[0]['title'] == 'Нова'
+    assert any(e['type']=='memory_error' and e['stage']=='decision_or_save' for e in events)
 
 
 def test_missing_search_call_triggers_unverified_guard(tmp_path):
     events = []
-    client = FakeClient(model_text('Це звичайна відповідь.'), memory_decision())
+    client = FakeClient(model_text('Знайшов результати.'), memory_decision())
     result = run(client, Store(tmp_path / 'db.sqlite3'), events)
     assert 'не підтверджені' in result['reply']
     assert any(e['type'] == 'unverified_answer_guard' for e in events)
@@ -161,7 +156,7 @@ def test_already_completed_task_is_not_claimed_as_new(tmp_path, monkeypatch):
     store.mark_task_done(task['id'])
     calls = model_calls(tool_call('search_web', {'query': 'тести'}),
                         tool_call('mark_task_done', {'task_id': task['id']}))
-    result = run(FakeClient(calls, model_text('Готово'), memory_decision()), store)
+    result = run(FakeClient(calls, memory_decision()), store, user_text='Знайди тести і заверши задачу #1')
     assert 'не знайдено серед незавершених' in result['reply']
     assert result['pending_action'] is None
     assert result['completed_tasks'] == []

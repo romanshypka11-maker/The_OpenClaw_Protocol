@@ -18,7 +18,7 @@ class WebSearch(BaseModel):
 
 SCHEMAS = {'add_task': AddTask, 'list_tasks': ListTasks, 'mark_task_done': CompleteTask, 'complete_task_by_title': CompleteTaskByTitle, 'search_web': WebSearch}
 DESCRIPTIONS = {
-    'add_task': 'Add a new to-do item only when the user requests it. Returns the created task.',
+    'add_task': 'Propose adding one to-do item to the user’s task board only when they clearly ask to track it there. Generating educational exercises, quiz questions or written content is not adding a task. The app asks for confirmation before creating model-proposed items.',
     'list_tasks': 'List the current to-do items including IDs and completion status. Use before marking a task if the ID is unknown.',
     'mark_task_done': 'Mark one existing task done using its ID. Ask for clarification if multiple tasks match. Do not mark tasks done without user intent.',
     'complete_task_by_title': 'Complete an unfinished task by exact title only when the user clearly requests it. Multiple matches require clarification; no match means no completion.',

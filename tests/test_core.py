@@ -24,20 +24,21 @@ def test_task_persistence_and_validation(tmp_path):
     assert execute_tool('mark_task_done', {'task_id':-1}, store)['status']=='error'
     assert execute_tool('run_shell', {'command':'ls'}, store)['status']=='error'
 
-def test_agent_tool_loop_and_memory(tmp_path):
+def test_agent_proposes_task_addition_and_processes_memory(tmp_path):
     store=Store(tmp_path/'tasks.db'); memory=FakeMemory(); events=[]
     client=FakeClient([
         {'role':'assistant','content':'','tool_calls':[{'function':{'name':'add_task','arguments':{'title':'Купити каву'}}}]},
-        {'role':'assistant','content':'Додав задачу.'},
         {'role':'assistant','content':json.dumps({'should_save':True,'fact':'Користувач любить каву'})},
     ])
     result=run_turn(client,'fake-model',store,memory,{},[],'Додай задачу і запам’ятай, що я люблю каву',events)
-    assert 'Додано задачу #1 «Купити каву»' in result['reply'] and result['task_changed']
-    assert store.list_tasks()[0]['title']=='Купити каву'
+    assert 'Додати до списку задачу «Купити каву»?' in result['reply']
+    assert result['pending_action']=={'kind':'add_task','task_title':'Купити каву'}
+    assert result['task_changed'] is False and store.list_tasks()==[]
     assert memory.saved==['Користувач любить каву'] and memory.queries
-    assert client.payloads[1]['messages'][-1]['role']=='tool'
-    assert any(e['type']=='tool_call' and e['result']['status']=='success' for e in events)
-    assert len([e for e in events if e['type']=='ollama_request'])==3
+    assert any(e['type']=='task_addition_proposed' for e in events)
+    assert not any(e['type']=='tool_call' and e.get('name')=='add_task' for e in events)
+    assert len([e for e in events if e['type']=='ollama_request'])==2
+
 
 def test_web_search_error_is_not_success(tmp_path):
     def broken(_): raise TimeoutError('offline')

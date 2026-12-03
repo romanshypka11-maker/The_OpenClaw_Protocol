@@ -19,6 +19,10 @@ User profile: {user_name}; {user_info}
 User's style instructions: {instructions}
 Follow the user's language. Tools are real functions executed by the app.
 Use tools when necessary; answer directly when not. Never claim a tool succeeded unless its result confirms it.
+Creating educational exercises, writing text, explaining concepts and answering general knowledge do not add to the to-do list and generally do not need tools.
+Example: "Мені потрібно 10 завдань на додавання дробів" means generate math exercises, not a to-do item. "Сформуй ці завдання" continues that request using conversation context.
+Use add_task only for a clear request to save a to-do to the task list. A proposed addition requires separate user confirmation, unless the app handled an explicit direct command.
+For current weather, prices or explicitly requested online information, use web search when appropriate. Do not claim to have searched if you did not.
 When the user clearly asks to complete a task, call mark_task_done by ID or complete_task_by_title by exact title. The app will ask for confirmation before actually completing it. Never claim it is already done. If ambiguous, ask for clarification.
 Search automatically when the user asks to search; never ask for permission as a substitute for calling search_web. After adding a task, briefly confirm the result without suggesting that the user complete it. Do not proactively remind the user about unfinished tasks or suggest choosing the next task in your response.
 The application handles proactive suggestions separately. You may discuss tasks when the user explicitly asks.
@@ -120,22 +124,169 @@ def _render_search_results(results):
     return '\n'.join(lines)
 
 
-def _suspect_unverified_answer(user_text, answer):
-    """Heuristic fail-closed guard for common fabricated task/search claims.
+def _has_explicit_task_write_request(text, action):
+    """Conservatively recognize language about saving or completing a to-do.
 
-    Natural-language intent is not fully decidable by regex. Keep this limitation
-    visible; evidence-backed tool results are authoritative regardless of the text.
+    This is not a semantic classifier. A matching model-proposed write still
+    requires user confirmation. Unrecognized requests are handled without writes.
+    """
+    value = text.casefold()
+    if action == 'add_task':
+        verb = r'(?:додай|добав|створи|запиши|занеси|add|create)'
+        target = r'(?:задач|таск|to[ -]?do|список\s+справ|списку\s+справ|дошк)'
+        if not re.search(verb + r'.{0,90}' + target, value, re.S):
+            return False
+        exercise = re.search(r'(дроб|математ|приклад|вправ|алгебр|рівнян|fraction|exercise)', value)
+        board = re.search(r'(спис(?:ок|ку)|дошк|to[ -]?do|task\s+list)', value)
+        if exercise and not board and not re.search(r'(додай|добав|запиши|занеси|add)', value):
+            return False
+        return True
+    if action in ('mark_task_done', 'complete_task_by_title'):
+        return bool(re.search(r'(?:заверши|завершити|закрий|закрити|познач|виконав|виконала|completed|complete|mark.{0,10}done)', value))
+    return False
+
+
+def _suspect_unverified_answer(user_text, answer):
+    """Narrow heuristic for unverified action claims, not ordinary exercise text.
+
+    This cannot detect every hallucinated action or fabricated fact. In
+    particular, the word "завдання" may refer to an exercise rather than a
+    stored to-do, so it is not sufficient evidence of a database claim.
     """
     user = user_text.casefold()
     text = answer.casefold()
-    task_intent = bool(re.search(r'(дода|додай|добав|створи|створити|запиши|add|create).{0,60}(задач|таск|завдан|task|todo)', user, re.S))
-    task_claim = bool(re.search(r'(додан|додав|додала|добавлен|створен|створив|створила|записан|added|created).{0,80}(задач|таск|завдан|task|todo)|(задач|таск|завдан|task|todo).{0,80}(додан|створен|added|created)', text, re.S))
-    completion_intent = bool(re.search(r'(заверши|завершити|закрий|закрити|познач|complete|mark.{0,10}done).{0,80}(задач|таск|завдан|task|todo|#\d)', user, re.S))
-    completion_claim = bool(re.search(r'(завершен|виконан|закрит|позначен|completed|marked.{0,10}done).{0,80}(задач|таск|завдан|task|todo)|(задач|таск|завдан|task|todo).{0,80}(завершен|виконан|закрит|позначен|completed|marked.{0,10}done)', text, re.S))
-    search_intent = bool(re.search(r'(знайди|знайти|пошукай|пошукати|пошук|пошу|шукай|погугл|search|find online|look up)', user))
-    search_claim = bool(re.search(r'(результат.{0,20}пошук|пошуковий запит|знайшов|знайшла|знайдено|пошук.{0,30}(викон|пров|заверш)|search results|i found|https?://)', text, re.S))
-    return task_intent or task_claim or completion_intent or completion_claim or search_intent or search_claim
+    action = r'(?:додан|додав|додала|добавлен|створен|створив|створила|записан|added|created)'
+    todo = r'(?:задач|таск|to[ -]?do|task|список справ|списку справ|дошк)'
+    task_claim = bool(re.search(action + r'.{0,80}' + todo + '|' + todo + r'.{0,80}' + action, text, re.S))
+    # A created math problem is not necessarily a database task. Only soften
+    # this heuristic; it does not prove that an action claim is truthful.
+    exercise_context = bool(re.search(r'(дроб|математ|приклад|вправ|алгебр|рівнян|fraction|exercise|\d+\s*/\s*\d+)', user + ' ' + text))
+    board_reference = bool(re.search(r'(?:спис(?:ок|ку)\s+(?:справ|задач)|(?:у|в|до)\s+спис(?:ок|ку)|дошк|to[ -]?do|task\s+list)', text))
+    if exercise_context and not board_reference and not _has_explicit_task_write_request(user_text, 'add_task'):
+        task_claim = False
+    short_add_claim = _has_explicit_task_write_request(user_text, 'add_task') and bool(re.search(action, text))
+    completion = r'(?:завершен|виконан|закрит|позначен|completed|marked.{0,10}done)'
+    completion_claim = bool(re.search(completion + r'.{0,80}' + todo + '|' + todo + r'.{0,80}' + completion, text, re.S))
+    short_done_claim = _has_explicit_task_write_request(user_text, 'mark_task_done') and bool(re.search(completion, text))
+    search_claim = bool(re.search(r'(результат.{0,20}пошук|пошуковий запит|пошук.{0,30}(викон|пров|заверш)|search results|https?://)', text, re.S))
+    requested_search = bool(re.search(r'(знайди|знайти|пошукай|пошукати|пошук|шукай|погугл|search|find online|look up)', user))
+    short_search_claim = requested_search and bool(re.search(r'(знайшов|знайшла|знайдено|i found)', text))
+    if exercise_context and not re.search(r'(інтернет|онлайн|веб|пошук|шукай|online|search)', user):
+        short_search_claim = False
+    return task_claim or short_add_claim or completion_claim or short_done_claim or search_claim or short_search_claim
 
+
+def _recover_without_actions(client, model, messages, events):
+    """Give the model one tool-free chance to answer after an unrequested write.
+
+    No model-proposed tools are executed or parsed from text. The original user
+    turn is retained, without adding a synthetic user message or memory event.
+    """
+    retry_messages = deepcopy(messages)
+    retry_messages[0]['content'] += (
+        '\nThe previous proposed task-list change was not executed because the '
+        'user did not clearly ask to change the to-do list. Respond to their actual '
+        'request, using the conversation context. Creating math exercises or '
+        'other content is not the same as saving a to-do. Generate the requested '
+        'content directly when appropriate, or ask a concise clarification. '
+        'You have no tools on this retry; do not claim to have changed tasks or '
+        'searched the web.'
+    )
+    payload = {'model':model, 'messages':retry_messages, 'stream':False, 'tools':[]}
+    emit(events, 'ollama_request', purpose='action_recovery', payload=deepcopy(payload))
+    try:
+        response = client.chat(**payload)
+        message = to_dict(response.message)
+        emit(events, 'ollama_response', purpose='action_recovery', message=deepcopy(message))
+        if message.get('tool_calls'):
+            raise ValueError('Unexpected tool call while tools are disabled.')
+        content = (message.get('content') or '').strip()
+        if not content:
+            raise ValueError('Empty recovery response.')
+        if re.search(r'[\"\']name[\"\']\s*:\s*[\"\'](?:search_web|add_task|mark_task_done|complete_task_by_title)[\"\']', content, re.I):
+            raise ValueError('Textual pseudo-tool-call in recovery response.')
+        return content
+    except Exception as exc:
+        emit(events, 'action_recovery_error', error=f'{type(exc).__name__}: {str(exc)[:300]}')
+        return 'Не вдалося сформувати відповідь без зміни списку задач. Уточни, що саме потрібно.'
+
+
+def _looks_like_textual_search_call(text):
+    """Detect a common JSON-like search tool call printed as assistant prose.
+
+    This is a narrow heuristic, not a parser or an authorization to execute it.
+    """
+    return bool(re.search(r"[\"']name[\"']\s*:\s*[\"']search_web[\"']", text, re.I))
+
+
+def _recent_explicit_web_request(history, user_text):
+    """Conservatively recognize a recent explicit web request for one retry.
+
+    The current message or the immediately preceding user request may contain
+    the request. A prior request is used only after an assistant question, to
+    support a brief clarification reply. This heuristic is not intent proof.
+    """
+    denied = re.compile(r"\b(?:не\s+(?:(?:треба|потрібно|хочу)\s+)?(?:шукай|шукати|шукайте|знаходь)|do\s+not\s+search|don't\s+search)\b", re.I)
+    if denied.search(user_text) or user_text.strip().casefold() in ('ні', 'no', '/скасувати'):
+        return False
+    def explicitly_requests_web(value):
+        verb = re.search(r'(знайди|знайти|пошукай|пошукати|шукай|погугл|search\s+for|look\s+up|find\s+online)', value, re.I)
+        web = re.search(r'(інтернет|мереж|онлайн|internet|online|веб|\bweb\b|сайт)', value, re.I)
+        return bool(verb and web and not denied.search(value))
+    if explicitly_requests_web(user_text):
+        return True
+    if not history or history[-1].get('role') != 'assistant' or '?' not in str(history[-1].get('content', '')):
+        return False
+    # Do not treat a new question or obvious new instruction as a clarification.
+    if ('?' in user_text or len(user_text) > 200 or
+            re.match(r'\s*(додай|заверши|закрий|розкажи|поясни|напиши|зміни|create|add|explain)\b', user_text, re.I)):
+        return False
+    previous_user = next((str(m.get('content', '')) for m in reversed(history[-MAX_HISTORY_MESSAGES:])
+                          if m.get('role') == 'user'), '')
+    return explicitly_requests_web(previous_user)
+
+
+def _retry_structured_search(client, model, messages, store, events):
+    """Make one model retry restricted to a single native search_web call.
+
+    Never parse or execute the model's textual pseudo-call. Even if the model
+    violates the tool list, reject all non-search or multiple tool calls.
+    """
+    search_tools = [tool for tool in tool_definitions()
+                    if tool.get('function', {}).get('name') == 'search_web']
+    retry_messages = deepcopy(messages)
+    # Keep the actual last user message last, without inventing another user turn.
+    retry_messages[0]['content'] += (
+        '\nThe previous attempt was not a valid tool call. If the user requested a web search, '
+        'use one native search_web function call with a relevant query. '
+        'Do not output a tool call as plain text. Do not call other tools. '
+        'If a query cannot be formed, respond without a tool call.'
+    )
+    payload = {'model': model, 'messages': retry_messages, 'stream': False, 'tools': search_tools}
+    emit(events, 'ollama_request', purpose='search_tool_retry', payload=deepcopy(payload))
+    try:
+        response = client.chat(**payload)
+        message = to_dict(response.message)
+        emit(events, 'ollama_response', purpose='search_tool_retry', message=deepcopy(message))
+    except Exception as exc:
+        emit(events, 'search_tool_retry_failed', reason='ollama_error', error=f'{type(exc).__name__}: {str(exc)[:300]}')
+        return None
+    calls = message.get('tool_calls') or []
+    if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+        emit(events, 'search_tool_retry_failed', reason='expected_one_native_call')
+        return None
+    function = calls[0].get('function')
+    if not isinstance(function, dict) or function.get('name') != 'search_web':
+        emit(events, 'search_tool_retry_failed', reason='unapproved_tool')
+        return None
+    args = function.get('arguments')
+    if not isinstance(args, dict):
+        emit(events, 'search_tool_retry_failed', reason='invalid_arguments')
+        return None
+    result = execute_tool('search_web', args, store)
+    emit(events, 'tool_call', name='search_web', arguments=deepcopy(args),
+         result=result, source='search_tool_retry')
+    return result
 
 def explicit_task_title(message):
     """Parse a single literal task after an explicit colon command.
@@ -150,7 +301,21 @@ def explicit_task_title(message):
     )
     return match.group(1).strip() if match else None
 
-def run_turn(client, model, store, memory, profile, history, user_text, events, allow_tools=True):
+
+def explicit_completion_id(message):
+    """Parse one explicit, unambiguous completion command containing a task ID.
+
+    Parsing is not confirmation: an existing unfinished task must still be
+    displayed and explicitly approved before any database update.
+    """
+    match = re.fullmatch(
+        r'[ \t]*(?:заверши|закрий)[ \t]+(?:задачу|таску|завдання)'
+        r'[ \t]+#([0-9]{1,19})[ \t]*[.!]?[ \t]*',
+        message, flags=re.IGNORECASE,
+    )
+    return int(match.group(1)) if match else None
+
+def run_turn(client, model, store, memory, profile, history, user_text, events, allow_tools=True, proactive_choice_dismissed=False):
     """Process one turn and return the answer, confirmed task changes and memory status."""
     hits=[]
     retrieval_failed = False
@@ -161,6 +326,11 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
         retrieval_failed = True
         emit(events, 'memory_error', stage='retrieve', error=f'{type(e).__name__}: {str(e)[:300]}')
     system_content = system_message(profile, hits)
+    if proactive_choice_dismissed:
+        # This request is not a selection or approval of the earlier proactive prompt.
+        system_content += ('\nThe earlier proactive task-choice prompt has been dismissed. '
+                           'Address the current user message independently; do not select or '
+                           'change a task unless the current user explicitly requests it.')
     if retrieval_failed:
         # Tell the model about the failure without claiming that all context is missing.
         system_content += (
@@ -184,8 +354,12 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
     task_attempts = []
     pending_action = None
     completion_errors = []
+    task_proposal_errors = []
+    skipped_search_in_batch = False
+    malformed_search_unresolved = False
     answer = None
     direct_title = explicit_task_title(user_text) if allow_tools else None
+    direct_completion_id = explicit_completion_id(user_text) if allow_tools else None
     if direct_title is not None:
         # Explicit syntax is deterministic: execute once, then skip the model
         # tool loop so the model cannot repeat the same database insertion.
@@ -199,7 +373,20 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
             task = result.get('task')
             if isinstance(task, dict) and 'id' in task and 'title' in task:
                 confirmed_actions.append(('add_task', deepcopy(task)))
-    for round_no in range(0 if direct_title is not None else MAX_TOOL_ROUNDS + 1):
+    elif direct_completion_id is not None:
+        # Resolve the requested ID without writing; the UI will ask for consent.
+        args = {'task_id': direct_completion_id}
+        pending_action, error = _completion_proposal('mark_task_done', args, store)
+        if error:
+            completion_errors.append(error)
+            result = {'status': 'error', 'message': error}
+        else:
+            result = {'status': 'confirmation_required', 'task': deepcopy(pending_action),
+                      'message': 'No task changed. User confirmation is required.'}
+        emit(events, 'task_completion_proposed', name='mark_task_done', arguments=args,
+             result=result, source='explicit_chat_command')
+    is_direct = direct_title is not None or direct_completion_id is not None
+    for round_no in range(0 if is_direct else MAX_TOOL_ROUNDS + 1):
         # A final tool-free round allows an answer after the last tool round.
         offered_tools = tool_definitions() if allow_tools and round_no < MAX_TOOL_ROUNDS else []
         payload = {'model':model, 'messages':deepcopy(messages), 'stream':False, 'tools':offered_tools}
@@ -228,9 +415,43 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
         calls = msg.get('tool_calls') or []
         if not calls:
             answer = (msg.get('content') or '').strip() or 'Модель не надала текстової відповіді. Спробуй переформулювати запит.'
+            if _looks_like_textual_search_call(answer):
+                # A printed pseudo-call is not executable and must not be shown as a result.
+                emit(events, 'textual_tool_call_guard', name='search_web')
+                can_retry = (allow_tools and not search_results and round_no < MAX_TOOL_ROUNDS
+                             and total_calls < MAX_TOOL_CALLS
+                             and _recent_explicit_web_request(history, user_text))
+                if can_retry:
+                    result = _retry_structured_search(client, model, messages, store, events)
+                    if result is not None:
+                        search_results.append(result)
+                    else:
+                        malformed_search_unresolved = True
+                elif not search_results:
+                    malformed_search_unresolved = True
+                answer = ''
             break
         if not offered_tools:
             answer = 'Досягнуто ліміту кроків агента. Перевір стан задач перед повторною спробою.'
+            break
+        if (not isinstance(calls, list) or any(
+            not isinstance(call, dict) or not isinstance(call.get('function'), dict)
+            or not isinstance(call['function'].get('name'), str) for call in calls
+        )):
+            emit(events, 'tool_call_rejected', reason='invalid_call_shape')
+            answer = 'Модель повернула некоректний виклик інструмента. Жоден виклик із цієї відповіді не виконано.'
+            break
+        # An unrequested write invalidates this model batch, before any call in
+        # the batch executes. Give the model a bounded, tool-free recovery turn.
+        write_names = ('add_task', 'mark_task_done', 'complete_task_by_title')
+        requested_writes = [((call.get('function') or {}).get('name', ''))
+                            for call in calls if isinstance(call, dict)]
+        denied_writes = [name for name in requested_writes if name in write_names
+                         and not _has_explicit_task_write_request(user_text, name)]
+        if denied_writes:
+            emit(events, 'task_action_blocked', names=denied_writes, reason='no_clear_write_request')
+            skipped_search_in_batch = 'search_web' in requested_writes
+            answer = _recover_without_actions(client, model, messages, events)
             break
         messages.append(msg)
         # Limit the number of actions even if the model emits many calls in one message.
@@ -238,42 +459,55 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
             function = call.get('function') or {}
             name = function.get('name', '')
             args = function.get('arguments') or {}
+            if pending_action:
+                # Once a specific write is proposed, no later call in the same
+                # model batch can act before the user has approved it.
+                result = {'status':'error', 'message':'An action awaits confirmation; no further call was executed.'}
+                emit(events, 'tool_call_rejected', name=name, arguments=args, result=result)
+                if name == 'search_web':
+                    skipped_search_in_batch = True
+                messages.append({'role':'tool', 'tool_name':name, 'content':json.dumps(result, ensure_ascii=False)})
+                continue
             if total_calls >= MAX_TOOL_CALLS:
                 result = {'status':'error','message':'Tool call limit reached. No action executed.'}
                 emit(events, 'tool_call_limit', name=name, arguments=args, result=result)
                 if name == 'add_task':
-                    task_attempts.append(result)
+                    task_proposal_errors.append('Досягнуто ліміту дій; додавання не запропоновано.')
                 if name in ('mark_task_done', 'complete_task_by_title'):
                     completion_errors.append('Досягнуто ліміту дій; завершення не запропоновано.')
             else:
                 total_calls += 1
                 if name in ('mark_task_done', 'complete_task_by_title'):
-                    if pending_action:
-                        result = {'status':'error', 'message':'A completion is already awaiting confirmation; no change made.'}
+                    proposal, error = _completion_proposal(name, args, store)
+                    if proposal:
+                        pending_action = proposal
+                        result = {'status':'confirmation_required', 'task': deepcopy(proposal),
+                                  'message':'No task changed. User confirmation is required.'}
                     else:
-                        proposal, error = _completion_proposal(name, args, store)
-                        if proposal:
-                            pending_action = proposal
-                            result = {'status':'confirmation_required', 'task': deepcopy(proposal),
-                                      'message':'No task changed. User confirmation is required.'}
-                        else:
-                            completion_errors.append(error)
-                            result = {'status':'error', 'message':error}
+                        completion_errors.append(error)
+                        result = {'status':'error', 'message':error}
                     emit(events, 'task_completion_proposed', name=name, arguments=args, result=result)
+                elif name == 'add_task':
+                    # The model can propose, but never insert, a task directly.
+                    try:
+                        data = SCHEMAS['add_task'].model_validate(args).model_dump()
+                        title = data['title'].strip()
+                        if not title:
+                            raise ValueError('Empty task title')
+                        pending_action = {'kind':'add_task', 'task_title':title}
+                        result = {'status':'confirmation_required', 'task':deepcopy(pending_action),
+                                  'message':'No task added. User confirmation is required.'}
+                    except Exception:
+                        result = {'status':'error', 'message':'Invalid task title.'}
+                        task_proposal_errors.append('Не вдалося запропонувати задачу: перевір її назву.')
+                    emit(events, 'task_addition_proposed', name=name, arguments=args, result=result)
                 else:
                     result = execute_tool(name, args, store)
                     emit(events, 'tool_call', name=name, arguments=args, result=result)
-                    if name == 'add_task':
-                        task_attempts.append(result)
-                        if result.get('status') == 'success':
-                            task_changed = True
-                            task = result.get('task')
-                            if isinstance(task, dict) and 'id' in task and 'title' in task:
-                                confirmed_actions.append((name, deepcopy(task)))
             if name == 'search_web':
                 search_results.append(result)
             messages.append({'role':'tool', 'tool_name':name, 'content':json.dumps(result, ensure_ascii=False)})
-        if pending_action or completion_errors:
+        if pending_action or completion_errors or task_proposal_errors:
             answer = ''
             break
     if answer is None: answer='Не вдалося завершити запит за дозволену кількість кроків.'
@@ -301,26 +535,34 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
                 evidence.append('Пошук завершився, але результатів не знайдено.')
             emit(events, 'search_answer_guard', outcome=outcome,
                  search_attempts=len(search_results), confirmed_task_actions=len(confirmed_actions))
+    if malformed_search_unresolved:
+        evidence.append('Модель не сформувала коректний виклик пошуку. Пошук не виконано; спробуй переформулювати запит.')
     if confirmed_actions:
         evidence.append('Підтверджені дії:\n' + _format_confirmed_task_actions(confirmed_actions))
     if any(item.get('status') != 'success' for item in task_attempts):
         evidence.append('Не вдалося додати одну чи більше задач. Перевір дошку та журнал перед повторною спробою.')
     if completion_errors:
         evidence.extend(completion_errors)
-    if pending_action:
+    if task_proposal_errors:
+        evidence.extend(task_proposal_errors)
+    if pending_action and pending_action['kind'] == 'add_task':
+        evidence.append(f"Додати до списку задачу «{pending_action['task_title']}»? Напиши «так» або натисни «Підтвердити додавання».")
+    elif pending_action:
         evidence.append(f"Позначити задачу #{pending_action['task_id']} «{pending_action['task_title']}» виконаною? Напиши «так» або натисни «Позначити виконаною».")
     if evidence:
         # Do not silently imply that an additional requested action also happened.
         user_lower = user_text.casefold()
-        if direct_title is None and not search_results and re.search(r'(знайди|знайти|пошукай|пошукати|пошук|погугл|search|find online|look up)', user_lower):
+        if not is_direct and not search_results and not malformed_search_unresolved and re.search(r'(знайди|знайти|пошукай|пошукати|пошук|погугл|search|find online|look up)', user_lower):
             evidence.append('Пошук у цьому повідомленні не виконувався.')
-        if not task_attempts and re.search(r'(дода|додай|добав|створи|створити|запиши|add|create).{0,60}(задач|таск|завдан|task|todo)', user_lower, re.S):
+        if not task_attempts and not pending_action and _has_explicit_task_write_request(user_text, 'add_task'):
             evidence.append('Додавання задачі в цьому повідомленні не підтверджено.')
         answer = '\n\n'.join(evidence)
     elif _suspect_unverified_answer(user_text, answer):
         answer = ('Дія або результати не підтверджені інструментом у цьому повідомленні. '
                   'Перевір дошку й журнал; за потреби повтори прохання або додай задачу вручну.')
         emit(events, 'unverified_answer_guard', reason='possible_action_claim_or_request')
+    if skipped_search_in_batch and not search_results:
+        answer += '\n\nПошук у цьому повідомленні не виконувався.'
 
     memory_saved = None
     # A separate LLM decision decides whether the user's message is worth retaining.

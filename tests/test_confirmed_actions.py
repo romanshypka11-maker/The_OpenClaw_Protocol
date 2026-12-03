@@ -196,7 +196,9 @@ def test_mixed_add_and_missing_search_reports_omission(tmp_path):
     store = Store(tmp_path / 'x.sqlite')
     result = run(Client(calls(call('add_task', {'title':'Нова'})), text('Все зроблено.'), mem()),
                  store, 'Додай задачу Нова та знайди матеріали', [])
-    assert 'Додано задачу' in result['reply']
+    assert 'Додати до списку задачу «Нова»?' in result['reply']
+    assert result['pending_action']['kind'] == 'add_task'
+    assert store.list_tasks() == []
     assert 'Пошук у цьому повідомленні не виконувався' in result['reply']
 
 

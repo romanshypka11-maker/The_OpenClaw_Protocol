@@ -140,3 +140,35 @@ def test_ui_pending_approval_prevents_direct_add_until_repeated(tmp_path, monkey
     assert {t['title'] for t in store.list_tasks()} == {'Погода', 'Нова'}
     assert sum(e.get('source') == 'explicit_chat_command' for e in at.session_state.events) == 1
     st.cache_resource.clear()
+
+
+def test_ui_task_example_remains_visible_before_and_after_message(tmp_path, monkeypatch):
+    st.cache_resource.clear()
+    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+    monkeypatch.setattr(ollama, 'Client', lambda **kw: Client(mem()))
+    monkeypatch.setattr(openclaw.memory, 'MemoryStore', Memory)
+    store = Store(tmp_path / 'app.sqlite3'); store.save_settings({'user_name': 'Роман'})
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py')).run(timeout=30)
+    def examples():
+        return [caption.value for caption in at.caption if 'Додай задачу: перевірити погоду' in caption.value]
+    assert len(examples()) == 1
+    assert 'текст після двокрапки стане її назвою' in examples()[0]
+    at.chat_input[0].set_value('Додай задачу: Приклад').run(timeout=30)
+    assert not at.exception
+    assert len(examples()) == 1
+    assert store.list_tasks()[0]['title'] == 'Приклад'
+    st.cache_resource.clear()
+
+
+def test_ui_example_warns_when_confirmation_is_pending(tmp_path, monkeypatch):
+    st.cache_resource.clear()
+    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+    client = Client(text('{"kind":"search","query":"погода Львів","message":""}'))
+    monkeypatch.setattr(ollama, 'Client', lambda **kw: client)
+    monkeypatch.setattr(openclaw.memory, 'MemoryStore', Memory)
+    store = Store(tmp_path / 'app.sqlite3'); store.save_settings({'user_name': 'Роман'})
+    store.add_task('Погода')
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py')).run(timeout=30)
+    assert at.session_state.pending_action['kind'] == 'search_web'
+    assert any('Спочатку скасуй очікувану дію' in c.value for c in at.caption)
+    st.cache_resource.clear()
