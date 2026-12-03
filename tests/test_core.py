@@ -32,7 +32,7 @@ def test_agent_tool_loop_and_memory(tmp_path):
         {'role':'assistant','content':json.dumps({'should_save':True,'fact':'Користувач любить каву'})},
     ])
     result=run_turn(client,'fake-model',store,memory,{},[],'Додай задачу і запам’ятай, що я люблю каву',events)
-    assert result['reply']=='Додав задачу.' and result['task_changed']
+    assert 'Додано задачу #1 «Купити каву»' in result['reply'] and result['task_changed']
     assert store.list_tasks()[0]['title']=='Купити каву'
     assert memory.saved==['Користувач любить каву'] and memory.queries
     assert client.payloads[1]['messages'][-1]['role']=='tool'

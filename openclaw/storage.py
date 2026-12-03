@@ -31,6 +31,22 @@ class Store:
             rows = db.execute('SELECT id, title, done, created_at FROM tasks ORDER BY done, id DESC LIMIT ?', (limit,)).fetchall()
         return [{**dict(row), 'done': bool(row['done'])} for row in rows]
 
+    def get_task(self, task_id):
+        """Read one task without the list view's 100-row limit."""
+        with self._connect() as db:
+            row = db.execute('SELECT id, title, done, created_at FROM tasks WHERE id = ?', (task_id,)).fetchone()
+        return {**dict(row), 'done': bool(row['done'])} if row else None
+
+    def complete_task_if_unchanged(self, task_id, expected_title):
+        """Atomically complete only the exact unfinished task the user approved."""
+        with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT id, title, done FROM tasks WHERE id = ?', (task_id,)).fetchone()
+            if row is None or row['done'] or row['title'] != expected_title:
+                return None
+            db.execute('UPDATE tasks SET done = 1 WHERE id = ?', (task_id,))
+            return {'id': row['id'], 'title': row['title'], 'done': True, 'already_done': False}
+
     def complete_task_by_title(self, title):
         """Complete one exact normalized title atomically; never guess between duplicates."""
         def normalize(value):

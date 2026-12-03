@@ -129,6 +129,9 @@ def test_manual_sidebar_save_and_task_board_still_work(ui_env):
     assert ui_env.get_settings()['user_name'] == 'Марія'
     at.button(key=f"complete_{task['id']}").click().run(timeout=30)
     assert not at.exception
+    assert ui_env.list_tasks()[0]['done'] is False
+    at.button(key='confirm_pending_action').click().run(timeout=30)
+    assert not at.exception
     assert ui_env.list_tasks()[0]['done'] is True
 
 

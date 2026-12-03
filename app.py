@@ -2,10 +2,11 @@
 import streamlit as st
 import ollama
 from openclaw import config
-from openclaw.agent import run_turn, emit
+from openclaw.agent import run_turn, emit, explicit_task_title
 from openclaw.tools import execute_tool
 from openclaw.memory import MemoryStore
 from openclaw.storage import Store
+from openclaw.task_proposals import propose_task_help, execute_confirmed_action, find_pending_task, choose_task_from_message
 
 st.set_page_config(page_title='OpenClaw · local agent', page_icon='🦞', layout='wide')
 
@@ -27,29 +28,66 @@ for k,v in {'history':[],
             'events':[], 
             'memory_notifications':[],
             'memory_warning_indices':set(),
-            'retrieval_warning':False}.items():
+            'retrieval_warning':False,
+            'pending_action':None,
+            'search_edit_sequence':0,
+            'task_clarification':None,
+            'awaiting_task_choice':False}.items():
     if k not in st.session_state: st.session_state[k]=v
 
-def update_proactive():
-    pending = [task for task in store.list_tasks() if not task['done']]
+def add_task_proposal(task, detail=None):
+    """Ask the model for a tool-free suggestion and store a bounded pending action."""
+    st.session_state.pending_action = None
+    st.session_state.task_clarification = None
+    st.session_state.awaiting_task_choice = False
+    proposal = propose_task_help(client, config.CHAT_MODEL, task, st.session_state.events, detail)
+    st.session_state.pending_action = proposal['pending_action']
+    if proposal['pending_action'] and proposal['pending_action']['kind'] == 'search_web':
+        st.session_state.search_edit_sequence += 1
+    st.session_state.task_clarification = proposal['clarification']
+    st.session_state.history.append({'role': 'assistant', 'content': proposal['message']})
 
+
+def update_proactive():
+    """Suggest help once for the current event without selecting among multiple tasks."""
+    pending = [task for task in store.list_tasks() if not task['done']]
     if not pending:
         return
+    st.session_state.pending_action = None
+    st.session_state.task_clarification = None
+    st.session_state.awaiting_task_choice = False
+    if len(pending) == 1:
+        task = pending[0]
+        message = f"Є незавершена задача #{task['id']} «{task['title']}». Запропоную, як допомогти."
+        emit(st.session_state.events, 'proactive_check', task_id=task['id'], message=message)
+        st.session_state.history.append({'role': 'assistant', 'content': message})
+        add_task_proposal(task)
+    else:
+        # Display a bounded list and let the user select on the task board.
+        labels = '; '.join(f"#{task['id']} «{task['title']}»" for task in pending[:5])
+        suffix = ' та інші' if len(pending) > 5 else ''
+        message = f"Незавершені задачі: {labels}{suffix}. Обери на дошці, з якою допомогти."
+        st.session_state.awaiting_task_choice = True
+        emit(st.session_state.events, 'proactive_check', message=message)
+        st.session_state.history.append({'role': 'assistant', 'content': message})
 
-    message = (
-        f"У тебе є незавершені задачі ({len(pending)}). "
-        "Якщо хочеш, обери на дошці, з якою я можу допомогти."
-    )
 
-    st.session_state.events.append({
-        'type': 'proactive_check',
-        'message': message,
-    })
+def handle_confirmed_action(source, user_message):
+    """Consume approval once, recheck the task and execute the previously displayed action."""
+    action = st.session_state.pending_action
+    if action['kind'] == 'search_web' and not (2 <= len(action['query'].strip()) <= 300):
+        st.warning('Пошуковий запит має містити щонайменше 2 символи після обрізання крайніх пробілів і не більше 300 символів.')
+        return False
+    st.session_state.pending_action = None
+    st.session_state.task_clarification = None
+    st.session_state.history.append({'role': 'user', 'content': user_message})
+    result = execute_confirmed_action(action, store, st.session_state.events, source=source)
+    st.session_state.history.append({'role': 'assistant', 'content': result['reply']})
+    st.session_state.pending_action = result['next_action']
+    if result['completed_task']:
+        update_proactive()
+    return True
 
-    st.session_state.history.append({
-        'role': 'assistant',
-        'content': message,
-    })
 
 if not st.session_state.get('boot_checked'):
     st.session_state.boot_checked=True
@@ -171,21 +209,138 @@ with chat_tab:
                 st.markdown(msg['content'])
         if st.session_state.memory_notifications:
             st.caption('🧠 Збережено факт: ' + st.session_state.memory_notifications[-1])
+        action = st.session_state.pending_action
+        if action:
+            st.caption('Очікує на підтвердження лише до наступного повідомлення.')
+            if action['kind'] == 'search_web':
+                st.caption('Цей запит буде надіслано зовнішньому пошуковому сервісу. Його можна змінити:')
+                action['query'] = st.text_input('Пошуковий запит', value=action['query'], max_chars=300,
+                    key=f"pending_query_{st.session_state.search_edit_sequence}")
+                label = 'Виконати пошук'
+            else:
+                st.caption(f"Задача #{action['task_id']} «{action['task_title']}»")
+                label = 'Позначити виконаною'
+            confirm_col, cancel_col = st.columns(2)
+            if confirm_col.button(label, key='confirm_pending_action'):
+                if handle_confirmed_action('button_confirmation', f'Підтверджено через кнопку: {label}'):
+                    st.rerun()
+            if cancel_col.button('Скасувати дію', key='cancel_pending_action'):
+                st.session_state.pending_action = None
+                st.session_state.history.extend([
+                    {'role':'user', 'content':'Скасовано дію через кнопку.'},
+                    {'role':'assistant', 'content':'Пропозицію скасовано. Дію не виконано.'},
+                ])
+                emit(st.session_state.events, 'pending_action_cancelled', source='button')
+                st.rerun()
+        if st.session_state.task_clarification:
+            st.caption('Наступне повідомлення використаю, щоб уточнити допомогу із вибраною задачею. Для виходу напиши /скасувати.')
         if prompt := st.chat_input('Напиши повідомлення…'):
             with st.spinner('Агент обробляє запит…'):
-                result=run_turn(client,config.CHAT_MODEL,store,memory,profile,st.session_state.history,prompt,st.session_state.events)
-                # Keep UI-only warnings outside LLM history to avoid repeating stale notices.
-                if result['retrieval_failed']:
-                    st.session_state.memory_warning_indices.add(len(st.session_state.history) + 1)
-                st.session_state.history.extend([{'role':'user','content':prompt},{'role':'assistant','content':result['reply']}])
-                st.session_state.retrieval_warning=result['retrieval_failed']
-                if result['memory_saved']: st.session_state.memory_notifications.append(result['memory_saved'])
-                if result['completed_tasks']: 
-                    update_proactive()
+                action = st.session_state.pending_action
+                clarification = st.session_state.task_clarification
+                normalized = prompt.strip().casefold().rstrip('.! ')
+                if action and normalized in ('так', 'yes'):
+                    if not handle_confirmed_action('chat_confirmation', prompt):
+                        st.session_state.history.append({'role':'assistant', 'content':'Пошуковий запит порожній або закороткий. Відредагуй його перед підтвердженням.'})
+                elif action and normalized in ('ні', 'no', '/скасувати'):
+                    st.session_state.pending_action = None
+                    st.session_state.history.extend([
+                        {'role':'user', 'content':prompt},
+                        {'role':'assistant', 'content':'Пропозицію скасовано. Дію не виконано.'},
+                    ])
+                    emit(st.session_state.events, 'pending_action_cancelled', source='chat')
+                elif action:
+                    # Never infer approval from an ambiguous or unrelated message.
+                    st.session_state.pending_action = None
+                    emit(st.session_state.events, 'pending_action_cancelled', source='next_message')
+                    result = run_turn(client, config.CHAT_MODEL, store, memory, profile,
+                                      st.session_state.history, prompt, st.session_state.events,
+                                      allow_tools=False)
+                    if result['retrieval_failed']:
+                        st.session_state.memory_warning_indices.add(len(st.session_state.history) + 1)
+                    st.session_state.history.extend([
+                        {'role':'user', 'content':prompt},
+                        {'role':'assistant', 'content':('Попередню пропозицію скасовано; інструменти на цьому ході не запускалися. Якщо новий запит потребує пошуку чи зміни задач, повтори його.\n\n' + result['reply'])},
+                    ])
+                    st.session_state.retrieval_warning = result['retrieval_failed']
+                    if result['memory_saved']:
+                        st.session_state.memory_notifications.append(result['memory_saved'])
+                elif (clarification or st.session_state.awaiting_task_choice) and explicit_task_title(prompt) is not None:
+                    # A literal new task command leaves task selection/clarification.
+                    # A pending approval, handled above, still disables tools for one turn.
+                    st.session_state.task_clarification = None
+                    st.session_state.awaiting_task_choice = False
+                    emit(st.session_state.events, 'task_context_cancelled', source='explicit_task_command')
+                    result = run_turn(client, config.CHAT_MODEL, store, memory, profile,
+                                      st.session_state.history, prompt, st.session_state.events)
+                    st.session_state.pending_action = result.get('pending_action')
+                    if result['retrieval_failed']:
+                        st.session_state.memory_warning_indices.add(len(st.session_state.history) + 1)
+                    st.session_state.history.extend([
+                        {'role':'user', 'content':prompt},
+                        {'role':'assistant', 'content':result['reply']},
+                    ])
+                    st.session_state.retrieval_warning = result['retrieval_failed']
+                    if result['memory_saved']:
+                        st.session_state.memory_notifications.append(result['memory_saved'])
+                elif clarification:
+                    # The next user message is data for a tool-free clarification, not consent.
+                    st.session_state.task_clarification = None
+                    st.session_state.history.append({'role':'user', 'content':prompt})
+                    if normalized in ('/скасувати', 'скасувати'):
+                        st.session_state.history.append({'role':'assistant', 'content':'Уточнення скасовано.'})
+                    elif normalized in ('так', 'yes'):
+                        st.session_state.task_clarification = clarification
+                        st.session_state.history.append({'role':'assistant', 'content':'Будь ласка, надай потрібні деталі. Дію ще не запропоновано і не виконано.'})
+                    else:
+                        task = find_pending_task(store, clarification['task_id'])
+                        if task is None or task['title'] != clarification['task_title']:
+                            st.session_state.history.append({'role':'assistant', 'content':'Задача вже завершена, змінилася або недоступна.'})
+                        else:
+                            details = (clarification.get('details', []) + [prompt])[-5:]
+                            add_task_proposal(task, detail=details)
+                elif st.session_state.awaiting_task_choice:
+                    # A selection is not approval for a tool or database change.
+                    st.session_state.awaiting_task_choice = False
+                    tasks = [task for task in store.list_tasks() if not task['done']]
+                    selected = None
+                    if normalized not in ('так', 'yes', 'ні', 'no', '/скасувати'):
+                        selected = choose_task_from_message(client, config.CHAT_MODEL, tasks, prompt, st.session_state.events)
+                    st.session_state.history.append({'role':'user', 'content':prompt})
+                    if selected:
+                        add_task_proposal(selected)
+                    elif normalized in ('так', 'yes'):
+                        st.session_state.awaiting_task_choice = True
+                        st.session_state.history.append({
+                            'role':'assistant',
+                            'content':'Обери конкретну задачу на дошці або назви її. Для виходу напиши /скасувати.',
+                        })
+                    elif normalized in ('ні', 'no', '/скасувати'):
+                        st.session_state.history.append({'role':'assistant', 'content':'Вибір задачі скасовано.'})
+                    else:
+                        st.session_state.history.append({
+                            'role':'assistant',
+                            'content':'Не можу визначити задачу. Обери її на дошці або повтори своє інше питання.',
+                        })
+                else:
+                    st.session_state.awaiting_task_choice = False
+                    result=run_turn(client,config.CHAT_MODEL,store,memory,profile,st.session_state.history,prompt,st.session_state.events)
+                    st.session_state.pending_action = result.get('pending_action')
+                    # Keep UI-only warnings outside LLM history to avoid repeating stale notices.
+                    if result['retrieval_failed']:
+                        st.session_state.memory_warning_indices.add(len(st.session_state.history) + 1)
+                    st.session_state.history.extend([{'role':'user','content':prompt},{'role':'assistant','content':result['reply']}])
+                    st.session_state.retrieval_warning=result['retrieval_failed']
+                    if result['memory_saved']: st.session_state.memory_notifications.append(result['memory_saved'])
+                    if result['completed_tasks']:
+                        update_proactive()
                 st.rerun()
         if st.button('Очистити поточний чат'):
             st.session_state.history=[]
             st.session_state.memory_warning_indices.clear()
+            st.session_state.pending_action = None
+            st.session_state.task_clarification = None
+            st.session_state.awaiting_task_choice = False
             st.rerun()
     with right:
         st.subheader('Дошка задач')
@@ -198,22 +353,30 @@ with chat_tab:
                 st.markdown(f"{icon} **#{task['id']}** {task['title']}")
             with action_col:
                 if not task['done'] and st.button('Завершити', key=f"complete_{task['id']}"):
-                    args = {'task_id': task['id']}
-                    result = execute_tool('mark_task_done', args, store)
-                    emit(st.session_state.events, 'tool_call', name='mark_task_done',
-                         arguments=args, result=result, source='task_board')
-                    if result.get('status') == 'success':
-                        completed = result['task']
-                        if completed.get('already_done'):
-                            message = f"Задача #{completed['id']} «{completed['title']}» вже була завершена."
-                        else:
-                            message = f"Задачу #{completed['id']} «{completed['title']}» завершено."
-                        st.session_state.history.append({'role': 'assistant', 'content': message})
-                        if not completed.get('already_done'):
-                            update_proactive()
-                        st.rerun()
-                    else:
-                        st.error('Не вдалося завершити задачу. Перевір журнал подій.')
+                    # Board clicks propose completion; the same confirmation gate is used everywhere.
+                    st.session_state.pending_action = {'kind':'mark_task_done', 'task_id':task['id'], 'task_title':task['title']}
+                    st.session_state.task_clarification = None
+                    st.session_state.awaiting_task_choice = False
+                    emit(st.session_state.events, 'task_completion_proposed', source='task_board', task_id=task['id'])
+                    st.session_state.history.append({'role':'assistant', 'content':
+                        f"Позначити задачу #{task['id']} «{task['title']}» виконаною? Підтверди окремо."})
+                    st.rerun()
+        with st.form('manual_add_task', clear_on_submit=True):
+            title = st.text_input('Нова задача', max_chars=250)
+            submitted = st.form_submit_button('Додати задачу')
+            if submitted:
+                # A manual operation is a new explicit request; invalidate any stale proposal.
+                st.session_state.pending_action = None
+                st.session_state.task_clarification = None
+                st.session_state.awaiting_task_choice = False
+                result = execute_tool('add_task', {'title': title.strip()}, store)
+                emit(st.session_state.events, 'tool_call', name='add_task', arguments={'title':title.strip()}, result=result, source='task_board')
+                if result.get('status') == 'success':
+                    created = result['task']
+                    st.session_state.history.append({'role':'assistant', 'content':f"Додано задачу #{created['id']} «{created['title']}»."})
+                    st.rerun()
+                else:
+                    st.error('Не вдалося додати задачу. Введи назву довжиною від 1 до 250 символів або перевір журнал.')
         st.caption('Агент додає й завершує задачі через чат. Дані зберігаються в SQLite.')
         with st.expander('Отримати допомогу із задачею'):
             pending_tasks = [task for task in tasks if not task['done']]
@@ -260,21 +423,8 @@ with chat_tab:
                                 'Онови сторінку та обери іншу.'
                             )
                         else:
-                            message = (
-                                f"Як я можу допомогти із задачею "
-                                f"«{selected_task['title']}»?"
-                            )
-
-                            st.session_state.events.append({
-                                'type': 'task_help_selected',
-                                'task_id': selected_task['id'],
-                                'message': message,
-                            })
-
-                            st.session_state.history.append({
-                                'role': 'assistant',
-                                'content': message,
-                            })
+                            emit(st.session_state.events, 'task_help_selected', task_id=selected_task['id'])
+                            add_task_proposal(selected_task)
 
                             st.rerun()
 
@@ -308,6 +458,12 @@ with debug_tab:
         st.warning(
             f'Помилка читання пам’яті: {type(e).__name__}: {e}'
             )
+    st.markdown('#### Очікувана дія')
+    if st.session_state.pending_action:
+        st.caption('Лише пропозиція: дія ще не виконана. Підтвердження стосується показаного запиту.')
+        st.json(st.session_state.pending_action)
+    else:
+        st.caption('Немає дії, що очікує підтвердження.')
     st.markdown('#### Журнал подій')
     if events:
         for i,e in reversed(list(enumerate(events[-100:]))):

@@ -71,18 +71,19 @@ def test_agent_tracks_title_completion(tmp_path):
     client = FakeClient([
         {'role': 'assistant', 'content': '', 'tool_calls': [
             {'function': {'name': 'complete_task_by_title', 'arguments': {'title': 'Погода'}}}]},
-        {'role': 'assistant', 'content': 'Завершено.'},
         {'role': 'assistant', 'content': json.dumps({'should_save': False})},
     ])
     events = []
     result = run_turn(client, 'fake', store, FakeMemory(), {}, [], 'Заверши Погода', events)
-    assert result['completed_tasks'][0]['id'] == task['id']
-    assert result['task_changed'] is True
-    assert any(e['type'] == 'tool_call' and e['name'] == 'complete_task_by_title'
-               and e['result']['status'] == 'success' for e in events)
+    assert result['completed_tasks'] == []
+    assert result['task_changed'] is False
+    assert result['pending_action']['task_id'] == task['id']
+    assert store.get_task(task['id'])['done'] is False
+    assert any(e['type'] == 'task_completion_proposed' for e in events)
+    assert not any(e['type'] == 'tool_call' and e.get('name') == 'complete_task_by_title' for e in events)
 
 
-def test_completion_survives_ollama_error(tmp_path):
+def test_confirmation_proposal_survives_memory_decision_error(tmp_path):
     store = Store(tmp_path / 'tasks.db')
     task = store.add_task('Погода')
     client = FakeClient([
@@ -91,8 +92,9 @@ def test_completion_survives_ollama_error(tmp_path):
         RuntimeError('offline'),
     ])
     result = run_turn(client, 'fake', store, FakeMemory(), {}, [], 'Заверши задачу', [])
-    assert result['completed_tasks'][0]['id'] == task['id']
-    assert store.list_tasks()[0]['done'] is True
+    assert result['completed_tasks'] == []
+    assert result['pending_action']['task_id'] == task['id']
+    assert store.get_task(task['id'])['done'] is False
 
 
 def test_system_prompt_formats_search_placeholder():
