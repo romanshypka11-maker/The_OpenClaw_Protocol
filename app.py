@@ -25,7 +25,8 @@ except Exception as exc:
 
 for k,v in {'history':[], 
             'events':[], 
-            'memory_notifications':[], 
+            'memory_notifications':[],
+            'memory_warning_indices':set(),
             'retrieval_warning':False}.items():
     if k not in st.session_state: st.session_state[k]=v
 
@@ -55,16 +56,34 @@ if not st.session_state.get('boot_checked'):
     update_proactive()
 
 saved = store.get_settings()
+# Existing profiles are never overwritten or forced through onboarding.
+profile_keys = ('user_name', 'user_info', 'agent_name', 'agent_role', 'instructions')
+
 with st.sidebar:
     st.markdown('## 🦞 OpenClaw')
     st.caption('LOCAL AGENT · STARTER')
+    if st.button('Налаштувати профіль', key='open_profile_setup'):
+        st.session_state.open_onboarding = True
+        st.rerun()
+    st.caption(
+        'Профіль і стиль передаються чат-моделі з кожним запитом. '
+        'Факти в довгостроковій пам’яті додаються лише за результатами пошуку.'
+    )
     with st.form('settings'):
-        user_name=st.text_input('Ім’я користувача', value=saved.get('user_name','Роман'))
-        user_info=st.text_area('Профіль користувача', value=saved.get('user_info',''), height=75)
+        user_name=st.text_input('Ім’я користувача', value=saved.get('user_name', ''), placeholder='Як до тебе звертатися?')
+        user_info=st.text_area(
+            'Профіль користувача', value=saved.get('user_info', ''), height=75,
+            placeholder='Наприклад: вивчаю Python і готуюся до співбесіди.',
+            help='Основна інформація, яку агент враховує під час відповіді. Не додавай паролі чи секрети.',
+        )
         agent_name=st.text_input('Ім’я агента', value=saved.get('agent_name','Luma'))
         agent_role=st.text_input('Роль агента', value=saved.get('agent_role','Personal assistant'))
-        instructions=st.text_area('Системні інструкції', value=saved.get('instructions',
-                                                                         'Відповідай українською, дружньо та стисло.'),height=100)
+        instructions=st.text_area(
+            'Системні інструкції',
+            value=saved.get('instructions', 'Відповідай українською, дружньо та стисло.'),
+            height=100,
+            help='Наприклад: пояснюй на прикладах і відповідай стисло.',
+        )
         if st.form_submit_button('Зберегти налаштування',use_container_width=True):
             store.save_settings({'user_name':user_name,'user_info':user_info,'agent_name':agent_name,
                                  'agent_role':agent_role,'instructions':instructions})
@@ -73,27 +92,91 @@ with st.sidebar:
     st.caption(f'LLM: {config.CHAT_MODEL}\n\nEmbeddings: {config.EMBED_MODEL}\n\nOllama: {config.OLLAMA_HOST}')
     st.caption('Локальний однокористувацький прототип. Web search надсилає пошуковий запит зовнішньому провайдеру.')
 
-profile = store.get_settings()
-if not profile:
-    profile = {'user_name':'Роман','user_info':'','agent_name':'Luma','agent_role':'Personal assistant','instructions':'Відповідай українською, дружньо та стисло.'}
+saved = store.get_settings()
+is_new_profile = not any(key in saved for key in profile_keys)
+show_onboarding = st.session_state.get('open_onboarding', False) or (
+    is_new_profile and 'onboarding_status' not in saved
+)
+# Merge defaults even when the database contains only onboarding metadata.
+profile = {
+    'user_name': '',
+    'user_info': '',
+    'agent_name': 'Luma',
+    'agent_role': 'Personal assistant',
+    'instructions': 'Відповідай українською, дружньо та стисло.',
+    **saved,
+}
 
 st.title('Твій AI-компаньйон 🦞')
 st.caption('Локальний агент · пам’ять · інструменти · прозорість')
+
+if show_onboarding:
+    st.subheader('Знайомство з агентом')
+    st.write(
+        'За бажанням розкажи трохи про себе та свої вподобання. '
+        'Ці налаштування можна змінити пізніше в бічній панелі.'
+    )
+    st.caption(
+        'Профіль і стиль передаються налаштованій чат-моделі Ollama; '
+        'пошукові запити можуть надсилатися зовнішньому сервісу. Не вводь секрети.'
+    )
+    with st.form('onboarding_form'):
+        setup_name = st.text_input(
+            'Як до тебе звертатися?', value=profile['user_name'], key='setup_name'
+        )
+        setup_info = st.text_area(
+            'Інтереси та цілі', value=profile['user_info'], key='setup_info',
+            placeholder='Наприклад: вивчаю Python і готуюся до співбесіди.',
+        )
+        setup_style = st.text_area(
+            'Як агенту відповідати?', value=profile['instructions'], key='setup_style',
+            placeholder='Наприклад: українською, коротко та з прикладами.',
+        )
+        save_col, skip_col = st.columns(2)
+        with save_col:
+            save_setup = st.form_submit_button('Зберегти профіль')
+        with skip_col:
+            skip_setup = st.form_submit_button('Пропустити')
+
+        if save_setup:
+            # Save only profile fields; existing persona and unrelated settings stay intact.
+            store.save_settings({
+                'user_name': setup_name.strip(),
+                'user_info': setup_info.strip(),
+                'instructions': setup_style.strip(),
+                'onboarding_status': 'completed',
+            })
+            st.session_state.open_onboarding = False
+            st.rerun()
+        elif skip_setup:
+            # Persist dismissal without saving or clearing any profile fields.
+            store.save_settings({'onboarding_status': 'skipped'})
+            st.session_state.open_onboarding = False
+            st.rerun()
+
 chat_tab, debug_tab = st.tabs(['Агент', 'Under the Hood'])
 with chat_tab:
     left,right=st.columns([1.7,1], gap='large')
     with left:
         st.subheader('Чат')
-        if st.session_state.retrieval_warning:
-            st.warning('Пошук у довгостроковій пам’яті не спрацював. Перевір Ollama та embedding-модель; деталі — Under the Hood.')
         if not st.session_state.history: st.info('Наприклад: «Додай задачу перевірити погоду» або «Запам’ятай: я вивчаю Python».')
-        for msg in st.session_state.history:
-            with st.chat_message(msg['role']): st.markdown(msg['content'])
+        for index, msg in enumerate(st.session_state.history):
+            with st.chat_message(msg['role']):
+                if index in st.session_state.memory_warning_indices:
+                    st.warning(
+                        'Повідомлення системи: не вдалося перевірити довгострокову пам’ять. '
+                        'Якщо для відповіді потрібні деталі з попередніх розмов, нагадай їх. '
+                        'Перевір Ollama та embedding-модель; деталі — в Under the Hood.'
+                    )
+                st.markdown(msg['content'])
         if st.session_state.memory_notifications:
             st.caption('🧠 Збережено факт: ' + st.session_state.memory_notifications[-1])
         if prompt := st.chat_input('Напиши повідомлення…'):
             with st.spinner('Агент обробляє запит…'):
                 result=run_turn(client,config.CHAT_MODEL,store,memory,profile,st.session_state.history,prompt,st.session_state.events)
+                # Keep UI-only warnings outside LLM history to avoid repeating stale notices.
+                if result['retrieval_failed']:
+                    st.session_state.memory_warning_indices.add(len(st.session_state.history) + 1)
                 st.session_state.history.extend([{'role':'user','content':prompt},{'role':'assistant','content':result['reply']}])
                 st.session_state.retrieval_warning=result['retrieval_failed']
                 if result['memory_saved']: st.session_state.memory_notifications.append(result['memory_saved'])
@@ -102,6 +185,7 @@ with chat_tab:
                 st.rerun()
         if st.button('Очистити поточний чат'):
             st.session_state.history=[]
+            st.session_state.memory_warning_indices.clear()
             st.rerun()
     with right:
         st.subheader('Дошка задач')
@@ -206,6 +290,11 @@ with debug_tab:
                 st.json(e['payload'])
     else: st.info('Надішли повідомлення, щоб побачити фактичний запит до Ollama.')
     st.markdown('#### Довгострокова пам’ять · ChromaDB')
+    st.caption(
+        'Профіль у бічній панелі ти редагуєш сам; він передається чат-моделі з кожним запитом. '
+        'Нижче — окремі факти, які агент вирішив зберегти. Релевантні факти додаються '
+        'за результатами пошуку; їх можна видалити.'
+    )
     try:
         records=memory.list_all()
         if not records: st.caption('Пам’ять поки порожня.')

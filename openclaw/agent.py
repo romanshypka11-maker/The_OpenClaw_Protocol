@@ -49,7 +49,18 @@ def run_turn(client, model, store, memory, profile, history, user_text, events):
     except Exception as e:
         retrieval_failed = True
         emit(events, 'memory_error', stage='retrieve', error=f'{type(e).__name__}: {str(e)[:300]}')
-    messages = [{'role':'system','content':system_message(profile, hits)}] + deepcopy(history[-MAX_HISTORY_MESSAGES:]) + [{'role':'user','content':user_text}]
+    system_content = system_message(profile, hits)
+    if retrieval_failed:
+        # Tell the model about the failure without claiming that all context is missing.
+        system_content += (
+            "\nLong-term memory retrieval failed for this request. "
+            "Do not claim to have retrieved stored memories. "
+            "You may use the profile and conversation history if provided. "
+            "If essential context is missing, ask the user to supply it."
+        )
+    messages = ([{'role':'system','content':system_content}]
+                + deepcopy(history[-MAX_HISTORY_MESSAGES:])
+                + [{'role':'user','content':user_text}])
     total_calls = 0
     task_changed = False
     completed_tasks = []

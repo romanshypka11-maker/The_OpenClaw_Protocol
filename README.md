@@ -4,12 +4,12 @@ A small Streamlit + Ollama implementation scaffold for the internship assignment
 
 ## What it contains
 
-- Streamlit chat, editable user profile, persona, instructions, and a visible task board.
+- Streamlit chat, editable user profile, persona, instructions, optional first-run profile setup, and a visible task board.
 - One local Ollama chat model chooses native tool calls; Python validates and executes a bounded loop. Tools: add/list/complete tasks and web search.
 - Tasks and settings persist in SQLite. The active conversation and debug trace live in Streamlit session state.
 - ChromaDB persists local vector memories. Before each response, relevant memories are retrieved using an Ollama embedding model. After each successful turn, the LLM separately decides whether to save an explicit durable user fact. This heuristic can make mistakes.
-- Proactive suggestion at startup and after task changes. It asks before acting.
-- Under the Hood shows the actual chat and memory-decision request payloads, tool calls/results, retrieval results, and vector store entries. You can delete individual memories.
+- Proactive suggestion at startup and after confirmed task completion, if unfinished tasks remain. Users can select a task for help or complete one on the board.
+- Under the Hood shows the actual chat and memory-decision request payloads, tool calls/results, retrieval results, and vector store entries. You can delete individual memories. If long-term retrieval fails, the app warns in the affected chat response and informs the model; it does not mistake an empty successful result for an error.
 
 ## Prerequisites
 
@@ -57,6 +57,12 @@ Environment variables (set before starting Streamlit):
 
 Example PowerShell: `$env:OPENCLAW_CHAT_MODEL="qwen2.5:1.5b"` then run the app. The smaller model may be less reliable: test it.
 
+## Profile and optional first-run setup
+
+On a fresh data store, the app offers an optional setup for your name, interests and preferred response style. You can skip it; the choice is saved in SQLite. Existing settings are not overwritten or forced through setup. To open it again, use **Налаштувати профіль** in the sidebar. Persona fields remain editable in the sidebar.
+
+The user profile and style are sent in agent chat requests to the configured Ollama instance. Vector memories are stored separately in ChromaDB; retrieved entries may be included when relevant. Both are editable or removable through their respective interfaces (saved memories can be deleted). Do not put passwords or secrets in the profile. The app is designed for local Ollama; web-search queries go to an external provider.
+
 ## Try it
 
 1. In the sidebar save user name, agent persona and instructions.
@@ -94,6 +100,6 @@ tests/                 # offline tests with fakes
 - Search returns provider titles/URLs/snippets, not verified page content. Check DDGS backend availability and terms. Search results are untrusted input; prompt-injection protections here are only instructions, not a security guarantee.
 - System prompts include editable persona and profile. Do not enter secrets. Debug traces and local database can contain private information; files are not encrypted. Search queries are sent to a third-party provider.
 - A tool may succeed even if a later model response fails or times out; check the task board before retrying, to avoid duplicates. There is no automatic rollback or idempotency.
-- Task list is limited to 100 items for context efficiency. No scheduling, reminders, edit task, automatic research, multi-user support, or task UI buttons are implemented.
+- Task board and list tools are limited to 100 items. The board supports completing tasks; there is no scheduling, task editing, automatic research or multi-user support.
 - Dependencies are bounded rather than locked; generate and test a lockfile for your chosen Python/OS before submission. Review model and library licenses.
 - Remember to keep `.data/`, `.env`, model files and real user information out of Git.
