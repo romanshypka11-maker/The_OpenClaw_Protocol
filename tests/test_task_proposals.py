@@ -83,7 +83,11 @@ def test_search_and_completion_are_two_different_confirmations(tmp_path, monkeyp
             {'title': 'Прогноз', 'url': 'https://example.org/', 'snippet': 'Фрагмент'}])
     monkeypatch.setattr(proposals, 'execute_tool', dispatch)
     action = {'kind': 'search_web', 'task_id': item['id'], 'task_title': item['title'], 'query': 'погода Львів завтра'}
-    result = proposals.execute_confirmed_action(action, store, events)
+    class SummaryClient:
+        def chat(self, **payload):
+            assert payload['tools'] == []
+            return SimpleNamespace(message={'role':'assistant','content':'Фрагмент'})
+    result = proposals.execute_confirmed_action(action, store, events, client=SummaryClient(), model='fake')
     assert 'Фрагмент' in result['reply'] and 'https://example.org/' in result['reply']
     assert not store.list_tasks()[0]['done']
     assert result['next_action']['kind'] == 'mark_task_done'

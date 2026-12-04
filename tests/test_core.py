@@ -34,7 +34,10 @@ def test_agent_proposes_task_addition_and_processes_memory(tmp_path):
     assert 'Додати до списку задачу «Купити каву»?' in result['reply']
     assert result['pending_action']=={'kind':'add_task','task_title':'Купити каву'}
     assert result['task_changed'] is False and store.list_tasks()==[]
-    assert memory.saved==['Користувач любить каву'] and memory.queries
+    assert memory.saved==[] and memory.queries
+    assert result['memory_proposal']=='Користувач любить каву'
+    assert any(e['type']=='memory_proposed' for e in events)
+    assert not any(e['type']=='memory_write' for e in events)
     assert any(e['type']=='task_addition_proposed' for e in events)
     assert not any(e['type']=='tool_call' and e.get('name')=='add_task' for e in events)
     assert len([e for e in events if e['type']=='ollama_request'])==2

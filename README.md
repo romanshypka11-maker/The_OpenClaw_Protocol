@@ -7,7 +7,7 @@ A small Streamlit + Ollama implementation scaffold for the internship assignment
 - Streamlit chat, editable user profile, persona, instructions, optional first-run profile setup, and a visible task board.
 - One local Ollama chat model chooses native tool calls; Python validates and executes a bounded loop. Tools: add/list/complete tasks and web search.
 - Tasks and settings persist in SQLite. The active conversation and debug trace live in Streamlit session state.
-- ChromaDB persists local vector memories. Before each response, relevant memories are retrieved using an Ollama embedding model. After each successful turn, the LLM separately decides whether to save an explicit durable user fact. This heuristic can make mistakes.
+- ChromaDB persists local vector memories. Before each response, relevant memories are retrieved using an Ollama embedding model. After each successful turn, the LLM may propose an explicit durable user fact; it is saved only after the user reviews it and clicks the dedicated memory confirmation button. Model suggestions can be inaccurate or sensitive, and the model can still incorrectly claim a fact was saved; check the memory controls and events.
 - Proactive suggestion at startup and after confirmed task completion, if unfinished tasks remain. Users can select a task for help or complete one on the board.
 - Under the Hood shows the actual chat and memory-decision request payloads, tool calls/results, retrieval results, and vector store entries. You can delete individual memories. If long-term retrieval fails, the app warns in the affected chat response and informs the model; it does not mistake an empty successful result for an error.
 
@@ -67,11 +67,31 @@ The user profile and style are sent in agent chat requests to the configured Oll
 
 1. In the sidebar save user name, agent persona and instructions.
 2. Ask `Додай задачу: перевірити погоду для поїздки`.
-3. Ask `Покажи мої задачі`, then `Познач задачу про погоду виконаною`.
-4. State `Запам'ятай: я вивчаю Python` and inspect the memory section. An LLM decides whether to save it; this may fail or misclassify.
+3. Ask `Покажи мої задачі`, then `Познач задачу про погоду виконаною`. Check the proposed ID and title; the task is marked done only after separate confirmation. Model-proposed additions also require confirmation; the literal `Додай задачу: ...` command adds immediately.
+4. State `Запам'ятай: я вивчаю Python`. If a memory proposal appears, compare it to your message and click **Зберегти факт** or **Не зберігати**. The model can fail to propose a fact or invent one; no proposed fact is persisted without the dedicated save button. Inspect memory events and storage under Under the Hood.
 5. Ask a related question, inspect retrieval events, then restart Streamlit and verify the tasks and vector memories remain.
-6. Ask for up-to-date news. Search depends on a third-party service: if blocked or offline, the app should report an error rather than invent a result.
+6. Ask for up-to-date news. Search depends on a third-party service: if blocked or offline, the app reports an error. When snippets are available, compare the model summary against the actual sources and the search result in Under the Hood.
 7. Open **Under the Hood**: inspect exact Ollama request messages, tool events, and saved memories.
+
+## Memory approval and scrollable interface
+
+Model-proposed facts are displayed alongside the originating user message. A dedicated **Зберегти факт** button saves the exact displayed fact, while **Не зберігати** rejects it. Chat `так` does not approve memory; it may approve a separately displayed pending task or proactive search. One memory proposal can remain pending during later chat. New candidates are not silently substituted: they are skipped with a notice until the pending proposal is resolved. Clearing the current chat cancels the pending proposal but does not delete previously stored memories. The pending proposal and event logs live in session state; decisions and proposed facts may therefore still appear in the session debug log even when rejected. `memory_write` is emitted only when an approved save is attempted; duplicate suppression and save errors are reported separately. Delete existing incorrect memories individually under Under the Hood.
+
+The chat history and task list use separate fixed-height scroll regions. Task controls and the chat composer sit outside the respective scrolling lists. On narrow screens Streamlit may stack columns and the overall page can still require scrolling. The board remains limited to the most recent 100 tasks returned by `list_tasks`; scrolling does not add pagination or load older records.
+
+## Textual pseudo-tool recovery
+
+Some local models print a JSON-like tool object as assistant text instead of returning a native tool call. For common non-search objects with a `name` and `arguments` or `parameters`, the app detects the text shape and makes at most one tool-free retry to answer the original message. It never executes the printed object. An explicit request for JSON is treated as text, and detection is heuristic: some malformed calls can be missed and some legitimate replies can be mistaken for a pseudo-call. The existing bounded native search retry remains separate. If recovery fails, the app reports that it could not form an answer. The retry adds latency and model output quality remains unguaranteed.
+
+## Web search summaries: usability and accuracy tradeoff
+
+After a successful web search with usable results, the app requests one short, **tool-free** model summary using only the user's question and up to five returned titles/snippets. Python displays the summary as model-generated, with a warning, and appends source links selected from the actual tool result. The full `tool_call` result and `ollama_request`/`ollama_response` with `purpose: search_summary` are visible under Under the Hood. The app does **not** open the source pages. If the model times out, returns empty or obviously malformed output, emits an unexpected tool call, or includes common URL/citation/pseudo-call patterns, the app falls back to the real source links and says no summary was generated. These checks are limited; a model can still print an unrecognized link or misleading attribution.
+
+**Important tradeoff:** the summary is not fact-checked. Even if the prompt asks the model to use only snippets and admit missing information, it can invent numbers, misinterpret snippets, misattribute information or follow malicious instructions embedded in search data. A genuine returned URL does not prove that the summary is correct or that the page is trustworthy, current, reachable or supports every claim. Snippets can also be stale or incomplete. Check the actual sources, especially for weather, medical, financial or other consequential information. The app shows errors or empty outcomes rather than generating a summary when a search fails or returns no hits. For a mixed search batch it summarizes available hits and notes failed searches.
+
+This summarization adds one model request and latency. No tools are offered on that call, and any unexpected tool call is rejected, but prompt instructions and output heuristics are not a complete prompt-injection defense. The search provider receives queries; model-selected queries may include user-provided data. The local model receives the current question and selected search snippets, without the user's profile or past chat for this summary request. Debug logs may contain these inputs and are session-only. Results and summaries should not be treated as instructions.
+
+Confirmed proactive search uses the same summary and source presentation. Search is separate from task completion: the task remains unfinished until the user separately confirms completion. The user may edit or cancel the proactive search query before it is sent.
 
 ## Tests
 
@@ -96,7 +116,7 @@ tests/                 # offline tests with fakes
 ## Known limitations / next steps
 
 - Single-user local prototype; no authentication or multi-user isolation. Do not expose it publicly as a production app. Chat history/trace are session-only; tasks, settings and memories persist in `.data/`.
-- Model-based memory extraction uses only the latest user message, so it can miss context, save incorrect facts or miss important ones. Exact duplicates are filtered, but semantic duplicates and conflicting/outdated memories are not reconciled. Cosine-distance threshold is a starting heuristic, not calibrated.
+- Model-based memory extraction uses only the latest user message, so it can miss context, propose incorrect or sensitive facts, or miss important ones. Explicit user confirmation is required before a proposed fact is saved, but the user may accidentally approve a mistake. Existing records are not automatically cleaned. Exact duplicates are filtered, but semantic duplicates and conflicting/outdated memories are not reconciled. Cosine-distance threshold is a starting heuristic, not calibrated. Confirmed completed tasks are not automatically proposed for long-term memory.
 - Search returns provider titles/URLs/snippets, not verified page content. Check DDGS backend availability and terms. Search results are untrusted input; prompt-injection protections here are only instructions, not a security guarantee.
 - System prompts include editable persona and profile. Do not enter secrets. Debug traces and local database can contain private information; files are not encrypted. Search queries are sent to a third-party provider.
 - A tool may succeed even if a later model response fails or times out; check the task board before retrying, to avoid duplicates. There is no automatic rollback or idempotency.

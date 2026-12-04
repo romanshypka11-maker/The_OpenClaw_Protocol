@@ -3,11 +3,10 @@ import json
 import re
 from copy import deepcopy
 from typing import Literal
-from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .agent import emit, to_dict, _suspect_unverified_answer, _looks_like_textual_search_call
+from .agent import emit, to_dict, _suspect_unverified_answer, _looks_like_textual_search_call, summarize_search_results
 from .tools import execute_tool
 
 
@@ -98,29 +97,7 @@ def find_pending_task(store, task_id):
     return task if task and not task['done'] else None
 
 
-def _safe_text(value, limit):
-    """Keep snippets readable without letting Markdown create extra links or images."""
-    text = str(value or '')[:limit].replace('\r', ' ').replace('\n', ' ')
-    for char in ('\\', '*', '_', '[', ']', '(', ')', '`', '<', '>', '#', '!'):
-        text = text.replace(char, '\\' + char)
-    return text
-
-
-def _safe_url(value):
-    """Only show ordinary HTTP(S) search-result URLs with no embedded credentials."""
-    url = str(value or '').strip()
-    if len(url) > 2048 or any(ch.isspace() or ord(ch) < 32 for ch in url):
-        return ''
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-            return ''
-    except ValueError:
-        return ''
-    return url
-
-
-def execute_confirmed_action(pending, store, events, source='chat_confirmation'):
+def execute_confirmed_action(pending, store, events, source='chat_confirmation', client=None, model=None):
     """Execute only the exact task-bound action a user has explicitly approved."""
     kind = pending.get('kind')
     if kind == 'add_task':
@@ -151,17 +128,16 @@ def execute_confirmed_action(pending, store, events, source='chat_confirmation')
         if not rows:
             return {'reply': 'Пошук завершився, але результатів не знайдено. Задачу не завершено.',
                     'next_action': None, 'completed_task': None}
-        lines = ['Результати пошуку (це фрагменти, а не повний текст сторінок):']
-        for row in rows[:5]:
-            title = _safe_text(row.get('title', ''), 250) or 'Без назви'
-            snippet = _safe_text(row.get('snippet', ''), 500)
-            url = _safe_url(row.get('url', ''))
-            lines.append(f"\n- {title}" + (f"\n  {snippet}" if snippet else '') + (f"\n  {url}" if url else ''))
-        # Search snippets alone do not establish that the task is complete.
-        lines.append('\nПеревір результати. Позначити цю задачу виконаною? '
-                     'Напиши «так» або натисни «Позначити виконаною».')
+        # Summarization cannot execute tools or complete the task. Source links
+        # come only from the actual tool result, including in the fallback path.
+        summary = summarize_search_results(client, model, pending['query'], [result], events)
+        if summary is None:
+            return {'reply': 'Пошук повернув некоректні результати. Задачу не завершено.',
+                    'next_action': None, 'completed_task': None}
+        summary += ('\n\nПеревір результати. Позначити цю задачу виконаною? '
+                    'Напиши «так» або натисни «Позначити виконаною».')
         next_action = {'kind': 'mark_task_done', 'task_id': task['id'], 'task_title': task['title']}
-        return {'reply': '\n'.join(lines), 'next_action': next_action, 'completed_task': None}
+        return {'reply': summary, 'next_action': next_action, 'completed_task': None}
     if kind == 'mark_task_done':
         args = {'task_id': task['id']}
         completed = store.complete_task_if_unchanged(task['id'], pending['task_title'])
@@ -191,10 +167,11 @@ def is_independent_request(text):
         return False
     question = re.match(r'(?:яка|який|яке|які|скільки|коли|чому|де|як|що|чи|'
                         r'what|which|when|where|why|how|who)\b', value, re.I)
+    memory_request = re.match(r"запам(?:['’ʼ]?)ятай\b", value, re.I)
     imperative = re.match(r'(?:знайди|пошукай|шукай|розкажи|поясни|напиши|'
                           r'підкажи|покажи|переклади|сформуй|склади|створи|згенеруй|'
                           r'мені\s+(?:потрібно|треба)|я\s+хочу|search|explain|tell|show)\b', value, re.I)
-    return bool(question or imperative)
+    return bool(question or imperative or memory_request)
 
 
 class TaskChoice(BaseModel):

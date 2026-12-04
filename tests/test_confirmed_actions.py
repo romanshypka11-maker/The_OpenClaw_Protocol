@@ -64,7 +64,8 @@ def test_successful_search_uses_tool_urls_not_model_output(tmp_path, monkeypatch
             {'title': 'Знайдено', 'url': 'https://source.example/page', 'snippet': 'Реальний фрагмент'}]}
     monkeypatch.setattr(agent, 'execute_tool', fake)
     result = run(Client(calls(call('search_web', {'query': 'тести дроби'})),
-                        text('Результати: https://imaginary.example/something'), mem()),
+                        text('Результати: https://imaginary.example/something'),
+                        text('Реальний фрагмент.'), mem()),
                  store, 'Знайди тести', events)
     assert 'https://source.example/page' in result['reply']
     assert 'Реальний фрагмент' in result['reply']

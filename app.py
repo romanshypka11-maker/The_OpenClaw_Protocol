@@ -26,7 +26,8 @@ except Exception as exc:
 
 for k,v in {'history':[], 
             'events':[], 
-            'memory_notifications':[],
+            'pending_memory':None,
+            'memory_notice':None,
             'memory_warning_indices':set(),
             'retrieval_warning':False,
             'pending_action':None,
@@ -81,12 +82,55 @@ def handle_confirmed_action(source, user_message):
     st.session_state.pending_action = None
     st.session_state.task_clarification = None
     st.session_state.history.append({'role': 'user', 'content': user_message})
-    result = execute_confirmed_action(action, store, st.session_state.events, source=source)
+    result = execute_confirmed_action(action, store, st.session_state.events, source=source,
+                                      client=client, model=config.CHAT_MODEL)
     st.session_state.history.append({'role': 'assistant', 'content': result['reply']})
     st.session_state.pending_action = result['next_action']
     if result['completed_task']:
         update_proactive()
     return True
+
+
+
+def queue_memory_proposal(result, source_message):
+    """Keep one candidate visible until an explicit memory-button decision.
+
+    New candidates never silently replace a pending one; they are discarded and
+    recorded so the user can resolve the current candidate before retrying.
+    """
+    fact = result.get('memory_proposal')
+    if not fact:
+        return
+    if st.session_state.pending_memory is not None:
+        emit(st.session_state.events, 'memory_proposal_skipped', reason='previous_proposal_pending')
+        st.session_state.memory_notice = ('Є нерозглянута пропозиція пам’яті. '
+                                          'Нову пропозицію не поставлено в чергу; спершу виріши попередню.')
+        return
+    st.session_state.pending_memory = {'fact':fact, 'source':source_message}
+
+
+def confirm_memory_proposal():
+    """Save the exact displayed candidate after a dedicated button click only."""
+    pending = st.session_state.pending_memory
+    if not pending:
+        return
+    fact = pending['fact']
+    try:
+        result = memory.save(fact)
+        if not isinstance(result, dict):
+            raise ValueError('Invalid memory result')
+        emit(st.session_state.events, 'memory_write', fact=fact, result=result, source='memory_confirmation_button')
+        if result.get('saved'):
+            st.session_state.pending_memory = None
+            st.session_state.memory_notice = 'Факт збережено в пам’яті.'
+        elif result.get('reason') == 'duplicate':
+            st.session_state.pending_memory = None
+            st.session_state.memory_notice = 'Такий факт уже є в пам’яті; новий запис не створено.'
+        else:
+            st.session_state.memory_notice = 'Не вдалося зберегти факт. Можна повторити або скасувати.'
+    except Exception as exc:
+        emit(st.session_state.events, 'memory_error', stage='confirmed_write', error=f'{type(exc).__name__}: {str(exc)[:300]}')
+        st.session_state.memory_notice = 'Не вдалося зберегти факт. Можна повторити або скасувати.'
 
 
 def process_chat_message(prompt, proactive_dismissed=False):
@@ -102,8 +146,7 @@ def process_chat_message(prompt, proactive_dismissed=False):
         {'role': 'assistant', 'content': result['reply']},
     ])
     st.session_state.retrieval_warning = result['retrieval_failed']
-    if result['memory_saved']:
-        st.session_state.memory_notifications.append(result['memory_saved'])
+    queue_memory_proposal(result, prompt)
     if result['completed_tasks']:
         update_proactive()
 
@@ -216,18 +259,35 @@ with chat_tab:
     left,right=st.columns([1.7,1], gap='large')
     with left:
         st.subheader('Чат')
-        if not st.session_state.history: st.info('Напиши повідомлення або додай задачу на дошці.')
-        for index, msg in enumerate(st.session_state.history):
-            with st.chat_message(msg['role']):
-                if index in st.session_state.memory_warning_indices:
-                    st.warning(
-                        'Повідомлення системи: не вдалося перевірити довгострокову пам’ять. '
-                        'Якщо для відповіді потрібні деталі з попередніх розмов, нагадай їх. '
-                        'Перевір Ollama та embedding-модель; деталі — в Under the Hood.'
-                    )
-                st.markdown(msg['content'])
-        if st.session_state.memory_notifications:
-            st.caption('🧠 Збережено факт: ' + st.session_state.memory_notifications[-1])
+        # Separate fixed-height viewports prevent chat history from pushing the board away.
+        with st.container(height=420, border=True):
+            if not st.session_state.history: st.info('Напиши повідомлення або додай задачу на дошці.')
+            for index, msg in enumerate(st.session_state.history):
+                with st.chat_message(msg['role']):
+                    if index in st.session_state.memory_warning_indices:
+                        st.warning(
+                            'Повідомлення системи: не вдалося перевірити довгострокову пам’ять. '
+                            'Якщо для відповіді потрібні деталі з попередніх розмов, нагадай їх. '
+                            'Перевір Ollama та embedding-модель; деталі — в Under the Hood.'
+                        )
+                    st.markdown(msg['content'])
+        if st.session_state.memory_notice:
+            st.info(st.session_state.memory_notice)
+        if st.session_state.pending_memory:
+            with st.container(border=True):
+                st.caption('Пропозиція довгострокової пам’яті — перевір факт. Лише кнопка зберігає його; «так» у чаті не підтверджує пам’ять.')
+                st.text(st.session_state.pending_memory['fact'])
+                with st.expander('Повідомлення, з якого модель запропонувала факт'):
+                    st.text(st.session_state.pending_memory['source'])
+                save_col, reject_col = st.columns(2)
+                if save_col.button('Зберегти факт', key='confirm_memory'):
+                    confirm_memory_proposal()
+                    st.rerun()
+                if reject_col.button('Не зберігати', key='reject_memory'):
+                    st.session_state.pending_memory = None
+                    st.session_state.memory_notice = 'Факт не збережено.'
+                    emit(st.session_state.events, 'memory_proposal_cancelled', source='memory_reject_button')
+                    st.rerun()
         action = st.session_state.pending_action
         if action:
             st.caption('Очікує на підтвердження лише до наступного повідомлення.')
@@ -256,13 +316,10 @@ with chat_tab:
                 st.rerun()
         if st.session_state.task_clarification:
             st.caption('Наступне повідомлення використаю, щоб уточнити допомогу із вибраною задачею. Для виходу напиши /скасувати.')
-        # The explicit command bypasses model-dependent tool selection; its suffix is a literal title.
-        st.caption('Приклад додавання задачі: `Додай задачу: перевірити погоду`. '
-                   'Один рядок — одна задача; текст після двокрапки стане її назвою.')
-        st.caption('Приклад завершення: `Заверши задачу #9`. Потрібне окреме підтвердження.')
         if action:
             st.caption('Спочатку скасуй очікувану дію, щоб надіслати нову команду задачі.')
         if prompt := st.chat_input('Напиши повідомлення…'):
+            st.session_state.memory_notice = None
             with st.spinner('Агент обробляє запит…'):
                 action = st.session_state.pending_action
                 clarification = st.session_state.task_clarification
@@ -291,8 +348,7 @@ with chat_tab:
                         {'role':'assistant', 'content':('Попередню пропозицію скасовано; інструменти на цьому ході не запускалися. Якщо новий запит потребує пошуку чи зміни задач, повтори його.\n\n' + result['reply'])},
                     ])
                     st.session_state.retrieval_warning = result['retrieval_failed']
-                    if result['memory_saved']:
-                        st.session_state.memory_notifications.append(result['memory_saved'])
+                    queue_memory_proposal(result, prompt)
                 elif (clarification or st.session_state.awaiting_task_choice) and (
                     explicit_task_title(prompt) is not None or explicit_completion_id(prompt) is not None
                 ):
@@ -352,9 +408,15 @@ with chat_tab:
                     st.session_state.awaiting_task_choice = False
                     process_chat_message(prompt)
                 st.rerun()
+        # Keep command hints below the input so long history does not hide the composer.
+        st.caption('Приклад додавання задачі: `Додай задачу: перевірити погоду`. '
+                   'Один рядок — одна задача; текст після двокрапки стане її назвою.')
+        st.caption('Приклад завершення: `Заверши задачу #9`. Потрібне окреме підтвердження.')
         if st.button('Очистити поточний чат'):
             st.session_state.history=[]
             st.session_state.memory_warning_indices.clear()
+            st.session_state.pending_memory = None
+            st.session_state.memory_notice = None
             st.session_state.pending_action = None
             st.session_state.task_clarification = None
             st.session_state.awaiting_task_choice = False
@@ -362,20 +424,21 @@ with chat_tab:
     with right:
         st.subheader('Дошка задач')
         tasks=store.list_tasks()
-        if not tasks: st.caption('Поки немає задач. Попроси агента додати першу.')
-        for task in tasks:
-            # Stack the button under the title: a narrow nested column clips its label.
-            icon = '✅' if task['done'] else '⬜'
-            st.markdown(f"{icon} **#{task['id']}** {task['title']}")
-            if not task['done'] and st.button('Завершити', key=f"complete_{task['id']}", use_container_width=True):
-                # Board clicks propose completion; the same confirmation gate is used everywhere.
-                st.session_state.pending_action = {'kind':'mark_task_done', 'task_id':task['id'], 'task_title':task['title']}
-                st.session_state.task_clarification = None
-                st.session_state.awaiting_task_choice = False
-                emit(st.session_state.events, 'task_completion_proposed', source='task_board', task_id=task['id'])
-                st.session_state.history.append({'role':'assistant', 'content':
-                    f"Позначити задачу #{task['id']} «{task['title']}» виконаною? Підтверди окремо."})
-                st.rerun()
+        with st.container(height=420, border=True):
+            if not tasks: st.caption('Поки немає задач. Попроси агента додати першу.')
+            for task in tasks:
+                # Stack the button under the title: a narrow nested column clips its label.
+                icon = '✅' if task['done'] else '⬜'
+                st.markdown(f"{icon} **#{task['id']}** {task['title']}")
+                if not task['done'] and st.button('Завершити', key=f"complete_{task['id']}", use_container_width=True):
+                    # Board clicks propose completion; the same confirmation gate is used everywhere.
+                    st.session_state.pending_action = {'kind':'mark_task_done', 'task_id':task['id'], 'task_title':task['title']}
+                    st.session_state.task_clarification = None
+                    st.session_state.awaiting_task_choice = False
+                    emit(st.session_state.events, 'task_completion_proposed', source='task_board', task_id=task['id'])
+                    st.session_state.history.append({'role':'assistant', 'content':
+                        f"Позначити задачу #{task['id']} «{task['title']}» виконаною? Підтверди окремо."})
+                    st.rerun()
         with st.form('manual_add_task', clear_on_submit=True):
             title = st.text_input('Нова задача', max_chars=250)
             submitted = st.form_submit_button('Додати задачу')

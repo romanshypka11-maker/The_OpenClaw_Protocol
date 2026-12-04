@@ -87,4 +87,4 @@ def test_memory_decision_error_is_not_retrieval_error(tmp_path):
                       {}, [], 'Привіт', events)
     assert result['retrieval_failed'] is False
     assert result['reply'] == 'Привіт!'
-    assert any(e['type'] == 'memory_error' and e['stage'] == 'decision_or_save' for e in events)
+    assert any(e['type'] == 'memory_error' and e['stage'] == 'decision' for e in events)

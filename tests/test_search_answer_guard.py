@@ -108,7 +108,7 @@ def test_later_successful_retry_renders_real_hits(tmp_path, monkeypatch):
         [{'title': 'Result', 'url': 'https://example.com', 'snippet': 'Data'}]])
     client = FakeClient(model_calls(tool_call('search_web', {'query': 'тести'})),
                         model_calls(tool_call('search_web', {'query': 'тести'})),
-                        model_text('Знайшов результат.'), memory_decision())
+                        model_text('Знайшов результат.'), model_text('Data'), memory_decision())
     events = []
     result = run(client, Store(tmp_path / 'db.sqlite3'), events)
     assert 'https://example.com' in result['reply'] and 'Data' in result['reply']
@@ -137,7 +137,7 @@ def test_direct_addition_remains_visible_if_memory_decision_fails(tmp_path):
     result = run(FakeClient(RuntimeError('Ollama offline')), store, events, user_text='Додай задачу: Нова')
     assert 'Додано задачу #1 «Нова»' in result['reply']
     assert store.list_tasks()[0]['title'] == 'Нова'
-    assert any(e['type']=='memory_error' and e['stage']=='decision_or_save' for e in events)
+    assert any(e['type']=='memory_error' and e['stage']=='decision' for e in events)
 
 
 def test_missing_search_call_triggers_unverified_guard(tmp_path):

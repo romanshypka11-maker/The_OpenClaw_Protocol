@@ -53,7 +53,7 @@ def test_actual_reported_case_retries_native_call_only_and_renders_tool_results(
         seen.append((name, args))
         return {'status':'success', 'results':[{'title':'Матеріали', 'url':'https://example.org/tests', 'snippet':'Додавання дробів'}]}
     monkeypatch.setattr(agent, 'execute_tool', dispatch)
-    client = Client(text(MALFORMED), calls(tool('search_web', {'query':'тести з додавання дробів'})), memory())
+    client = Client(text(MALFORMED), calls(tool('search_web', {'query':'тести з додавання дробів'})), text('Знайдено матеріали з дробів.'), memory())
     result = run(client, store, events)
     assert seen == [('search_web', {'query':'тести з додавання дробів'})]
     assert 'RAW_DO_NOT_EXECUTE' not in result['reply'] and 'søker' not in result['reply']
@@ -66,7 +66,7 @@ def test_actual_reported_case_retries_native_call_only_and_renders_tool_results(
     assert MALFORMED not in str(retry['messages'])
     assert any(e['type'] == 'textual_tool_call_guard' for e in events)
     assert any(e['type'] == 'tool_call' and e.get('source') == 'search_tool_retry' for e in events)
-    assert len(client.payloads) == 3  # one initial request, one retry, one memory decision
+    assert len(client.payloads) == 4  # initial, native retry, summary, memory decision
 
 
 def test_second_textual_call_fails_cleanly_without_execution(tmp_path, monkeypatch):
@@ -149,7 +149,7 @@ def test_proactive_text_pseudocall_is_suppressed_without_running_tools(tmp_path)
 def test_ui_clarification_then_retry_shows_real_result(tmp_path, monkeypatch):
     st.cache_resource.clear()
     monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
-    client=Client(text(MALFORMED), calls(tool('search_web', {'query':'додавання дробів 7 клас'})), memory())
+    client=Client(text(MALFORMED), calls(tool('search_web', {'query':'додавання дробів 7 клас'})), text('Матеріали з дробів.'), memory())
     monkeypatch.setattr(ollama, 'Client', lambda **kwargs: client)
     monkeypatch.setattr(openclaw.memory, 'MemoryStore', Memory)
     monkeypatch.setattr(agent, 'execute_tool', lambda n,a,s: {'status':'success',
