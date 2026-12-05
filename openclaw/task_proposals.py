@@ -97,7 +97,7 @@ def find_pending_task(store, task_id):
     return task if task and not task['done'] else None
 
 
-def execute_confirmed_action(pending, store, events, source='chat_confirmation', client=None, model=None):
+def execute_confirmed_action(pending, store, events, source='chat_confirmation', client=None, model=None, profile=None):
     """Execute only the exact task-bound action a user has explicitly approved."""
     kind = pending.get('kind')
     if kind == 'add_task':
@@ -130,7 +130,7 @@ def execute_confirmed_action(pending, store, events, source='chat_confirmation',
                     'next_action': None, 'completed_task': None}
         # Summarization cannot execute tools or complete the task. Source links
         # come only from the actual tool result, including in the fallback path.
-        summary = summarize_search_results(client, model, pending['query'], [result], events)
+        summary = summarize_search_results(client, model, pending['query'], [result], events, profile=profile)
         if summary is None:
             return {'reply': 'Пошук повернув некоректні результати. Задачу не завершено.',
                     'next_action': None, 'completed_task': None}

@@ -83,7 +83,7 @@ def handle_confirmed_action(source, user_message):
     st.session_state.task_clarification = None
     st.session_state.history.append({'role': 'user', 'content': user_message})
     result = execute_confirmed_action(action, store, st.session_state.events, source=source,
-                                      client=client, model=config.CHAT_MODEL)
+                                      client=client, model=config.CHAT_MODEL, profile=profile)
     st.session_state.history.append({'role': 'assistant', 'content': result['reply']})
     st.session_state.pending_action = result['next_action']
     if result['completed_task']:
