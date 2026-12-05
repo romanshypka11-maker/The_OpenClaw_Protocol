@@ -9,7 +9,8 @@ from .response_guards import (_suspect_unverified_answer, _looks_like_textual_to
 from .task_results import _format_confirmed_task_actions, _render_task_snapshot
 from .search_summary import _search_rows, summarize_search_results
 from .intent_router import has_explicit_tool_signal
-from .memory_recall import _render_records, _claims_global_memory_empty
+from .memory_recall import _claims_global_memory_empty, answer_memory_recall
+from .memory_selection import select_memories
 from .recovery import _recent_explicit_web_request
 
 
@@ -63,12 +64,6 @@ def render_turn_answer(client, model, profile, user_text, events, answer, eviden
             evidence.append(answer)
         else:
             evidence.append('Не вдалося безпечно сформувати відповідь на запит. Спробуй уточнити прохання.')
-        # If the model classified the question as memory-related, retain the
-        # real retrieved records even when its prose was rejected.
-        if intent.needs_memory and isinstance(hits, list):
-            records = [h['text'] for h in hits if isinstance(h, dict) and isinstance(h.get('text'), str) and h['text'].strip()]
-            if records:
-                evidence.append(_render_records(records))
     elif task_list_results:
         # The latest observation is authoritative even when it failed; do not
         # display a stale earlier list or the model's potentially wrong statuses.
@@ -79,9 +74,13 @@ def render_turn_answer(client, model, profile, user_text, events, answer, eviden
     if search_results:
         successful = bool(_search_rows(search_results))
         if successful:
-            # The model sees snippets only. Python alone chooses the displayed source links.
+            # Only selected relevant memories accompany snippets. The original
+            # agent already saw retrieval, and model selection can still err.
             summary_client = None if model_loop_failed else client
-            evidence.append(summarize_search_results(summary_client, model, user_text, search_results, events, profile=profile, memories=hits))
+            selected = select_memories(client, model, user_text, hits, events) if (
+                not model_loop_failed and intent is not None and intent.needs_memory and hits
+            ) else []
+            evidence.append(summarize_search_results(summary_client, model, user_text, search_results, events, profile=profile, memories=selected))
             if any(item.get('status') != 'success' for item in search_results):
                 evidence.append('Деякі пошукові запити завершилися помилкою.')
         else:
@@ -98,19 +97,16 @@ def render_turn_answer(client, model, profile, user_text, events, answer, eviden
                 evidence.append('Пошук завершився, але результатів не знайдено.')
             emit(events, 'search_answer_guard', outcome=outcome,
                  search_attempts=len(search_results), confirmed_task_actions=len(confirmed_actions))
-    if (task_list_results and not incidental_list and not search_results
+    if (task_list_results and not incidental_list and not search_results and not model_loop_failed
             and intent is not None and intent.needs_memory and isinstance(hits, list)):
-        # Keep memory available alongside an authoritative list without showing
-        # model prose that could contradict the tool's task statuses.
-        records = [h['text'] for h in hits[:3] if isinstance(h, dict) and isinstance(h.get('text'), str) and h['text'].strip()]
-        if records:
-            evidence.append(_render_records(records))
-    if search_results and intent is not None and intent.needs_memory and isinstance(hits, list):
-        # Keep the actual retrieved personal context visible separately; its
-        # relevance is not guaranteed by vector similarity or the classifier.
-        records = [h['text'] for h in hits[:3] if isinstance(h, dict) and isinstance(h.get('text'), str) and h['text'].strip()]
-        if records:
-            evidence.append(_render_records(records))
+        # A separate no-tools answer cannot alter the verified task snapshot.
+        memory_answer = answer_memory_recall(client, model, profile, user_text, hits, False, events)
+        # Even tool-free prose can fabricate task statuses; do not append
+        # obvious task/status language next to the verified snapshot.
+        if re.search(r'(?:задач|завдан|таск|дошк|спис(?:ок|ку)|виконан|завершен|\btasks?\b|to[ -]?do|completed)', memory_answer, re.I):
+            emit(events, 'mixed_memory_answer_blocked', reason='possible_task_claim')
+            memory_answer = 'Не вдалося окремо сформувати відповідь за пам’яттю. Спробуй запитати про неї окремо.'
+        evidence.append(memory_answer)
     if malformed_search_unresolved:
         evidence.append('Модель не сформувала коректний виклик пошуку. Пошук не виконано; спробуй переформулювати запит.')
     if confirmed_actions:

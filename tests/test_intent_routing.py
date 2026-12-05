@@ -34,7 +34,7 @@ def test_semantic_memory_only_route_has_no_search_or_task_tools(tmp_path,monkeyp
     monkeypatch.setattr(agent,'execute_tool',lambda *a: pytest.fail('memory-only tool call'))
     client=Client(route('memory_only',memory=True), text('Згідно із записом, ви живете у Львові.'))
     events=[]; result=run(client,Store(tmp_path/'db'),question,events)
-    assert 'живете у Львові' in result['reply'] and 'I live in Lviv' in result['reply']
+    assert 'живете у Львові' in result['reply'] and 'I live in Lviv' not in result['reply']
     assert all(p['tools']==[] for p in client.payloads)
     assert [e['purpose'] for e in events if e['type']=='ollama_request']==['intent_routing','memory_recall']
     assert not any(e['type']=='tool_call' for e in events)
@@ -96,7 +96,7 @@ def test_incidental_list_does_not_overwrite_non_task_answer(tmp_path):
     store=Store(tmp_path/'db');store.add_task('Не пов’язана')
     client=Client(route('normal',memory=True),calls(call('list_tasks',{})),text('За пам’яттю, ви живете у Львові.'),mem())
     events=[];result=run(client,store,'Нагадай мені моє місто проживання',events)
-    assert 'живете у Львові' in result['reply'] and 'I live in Lviv' in result['reply']
+    assert 'живете у Львові' in result['reply'] and 'I live in Lviv' not in result['reply']
     assert 'Не пов’язана' not in result['reply']
     assert any(e['type']=='incidental_task_list_hidden' and e['model_answer_shown'] for e in events)
 
@@ -105,17 +105,17 @@ def test_incidental_list_never_displays_unverified_task_claim(tmp_path):
     store=Store(tmp_path/'db');store.add_task('Не пов’язана')
     client=Client(route('normal',memory=True),calls(call('list_tasks',{})),text('Всі задачі виконано.'),mem())
     events=[];result=run(client,store,'Нагадай мені моє місто проживання',events)
-    assert 'Всі задачі виконано' not in result['reply'] and 'I live in Lviv' in result['reply']
+    assert 'Всі задачі виконано' not in result['reply'] and 'I live in Lviv' not in result['reply']
     assert any(e['type']=='incidental_task_list_hidden' and not e['model_answer_shown'] for e in events)
 
 
 def test_memory_and_web_are_separate_in_summary_and_tool_query(tmp_path,monkeypatch):
     seen=[];monkeypatch.setattr(agent,'execute_tool',lambda n,a,s: seen.append((n,a)) or SEARCH)
     client=Client(route('normal',memory=True,web=True), calls(call('search_web',{'query':'кафе у Львові'})),
-                  text('Результат.'),text('За пам’яттю ви живете у Львові. Фрагмент згадує кав’ярні.'),mem())
+                  text('Результат.'),text('{"indices":[0]}'),text('За пам’яттю ви живете у Львові. Фрагмент згадує кав’ярні.'),mem())
     events=[];result=run(client,Store(tmp_path/'db'),'Які є заклади у моєму місті?',events)
     assert 'кафе у Львові'==seen[0][1]['query'] and seen[0][0]=='search_web'
-    assert 'I live in Lviv' in result['reply'] and 'https://example.org/guide' in result['reply']
+    assert 'I live in Lviv' not in result['reply'] and 'https://example.org/guide' in result['reply']
     summary=next(e['payload'] for e in events if e['type']=='ollama_request' and e.get('purpose')=='search_summary')
     data=json.loads(summary['messages'][1]['content'])
     assert data['retrieved_memories']==['I live in Lviv'] and data['snippets'][0]['snippet']=='There are cafes in Lviv.'
@@ -127,7 +127,7 @@ def test_search_error_does_not_erase_retrieved_records(tmp_path,monkeypatch):
     monkeypatch.setattr(agent,'execute_tool',lambda *a:{'status':'error','message':'offline'})
     client=Client(route('normal',memory=True,web=True),calls(call('search_web',{'query':'кафе'})),text('Шукаю.'),mem())
     events=[];result=run(client,Store(tmp_path/'db'),'Які заклади у моєму місті?',events)
-    assert 'Не вдалося виконати пошук' in result['reply'] and 'I live in Lviv' in result['reply']
+    assert 'Не вдалося виконати пошук' in result['reply'] and 'I live in Lviv' not in result['reply']
 
 
 def test_ui_memory_semantic_route_after_proactive_prompt(tmp_path,monkeypatch):
@@ -171,14 +171,14 @@ def test_tool_loop_error_still_exposes_actual_memory_and_source_results(tmp_path
     monkeypatch.setattr(agent,'execute_tool',lambda *a:SEARCH)
     client=Client(route('normal',memory=True,web=True),calls(call('search_web',{'query':'кафе'})),RuntimeError('offline'),mem())
     events=[];result=run(client,Store(tmp_path/'db'),'Які заклади у моєму місті?',events)
-    assert 'I live in Lviv' in result['reply'] and 'https://example.org/guide' in result['reply']
+    assert 'I live in Lviv' not in result['reply'] and 'https://example.org/guide' in result['reply']
     assert 'підсумок не вдалося показати' in result['reply']
 
 
 def test_mixed_memory_and_requested_task_list_preserves_both_without_false_status(tmp_path):
     store=Store(tmp_path/'db');store.add_task('Відкрита');done=store.add_task('Завершена');store.mark_task_done(done['id'])
     client=Client(route('normal',memory=True,tasks=True),calls(call('list_tasks',{})),
-                  text('Усі задачі завершені, а ви живете у Львові.'),mem())
+                  text('Усі задачі завершені, а ви живете у Львові.'),text('За пам’яттю ви живете у Львові.'),mem())
     events=[]; result=run(client,store,'Де я живу і які мої задачі?',events)
     assert 'Незавершені: 1' in result['reply'] and 'Завершені: 1' in result['reply']
-    assert 'I live in Lviv' in result['reply'] and 'Усі задачі завершені' not in result['reply']
+    assert 'живете у Львові' in result['reply'] and 'Усі задачі завершені' not in result['reply']

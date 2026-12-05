@@ -38,7 +38,7 @@ def proposal(value):
 def test_agent_returns_proposal_without_saving_any_fact(tmp_path):
     memory=MemoryStore(tmp_path/'chroma',Embed(),'fake-embed'); events=[]
     result=agent.run_turn(Client(text('Зрозуміло.'),proposal('user has a pet dog')),
-                          'fake',Store(tmp_path/'db.sqlite'),memory,{},[],'Яка погода?',events)
+                          'fake',Store(tmp_path/'db.sqlite'),memory,{},[],'Я вивчаю Python',events)
     assert result['memory_proposal']=='user has a pet dog'
     assert memory.list_all()==[]
     assert not any(e['type']=='memory_write' for e in events)
@@ -48,10 +48,10 @@ def test_agent_returns_proposal_without_saving_any_fact(tmp_path):
 def test_ui_rejects_hallucinated_fact_without_chroma_write(tmp_path, monkeypatch):
     client=Client(text('Не знаю.'),proposal('user has a pet dog'))
     at,store,memory=ui(tmp_path,monkeypatch,client)
-    at.chat_input[0].set_value('Яка завтра погода?').run(timeout=30)
+    at.chat_input[0].set_value('Я вивчаю Python').run(timeout=30)
     assert not at.exception and memory.list_all()==[]
     assert at.session_state.pending_memory['fact']=='user has a pet dog'
-    assert 'Яка завтра погода?' in at.session_state.pending_memory['source']
+    assert 'Я вивчаю Python' in at.session_state.pending_memory['source']
     at.button(key='reject_memory').click().run(timeout=30)
     assert not at.exception and at.session_state.pending_memory is None and memory.list_all()==[]
     assert any(e['type']=='memory_proposal_cancelled' for e in at.session_state.events)
@@ -107,8 +107,10 @@ def test_new_candidate_does_not_replace_existing_pending_fact(tmp_path, monkeypa
     at.chat_input[0].set_value('Факт два').run(timeout=30)
     assert not at.exception and memory.list_all()==[]
     assert at.session_state.pending_memory['fact']=='Перший факт'
-    assert any(e['type']=='memory_proposal_skipped' for e in at.session_state.events)
-    assert any('Нову пропозицію не поставлено' in x.value for x in at.info)
+    assert any(e['type']=='memory_proposal_queued' for e in at.session_state.events)
+    assert at.session_state.memory_queue[0]['fact']=='Другий факт'
+    at.button(key='reject_memory').click().run(timeout=30)
+    assert at.session_state.pending_memory['fact']=='Другий факт' and memory.list_all()==[]
     st.cache_resource.clear()
 
 

@@ -73,7 +73,7 @@ def test_normal_chat_retry_preserves_separate_memory_proposal(tmp_path, monkeypa
     client=Client(calls(call('search_web',{'query':'Python'})), text('Результат.'),
                   text('[сайт](http://invented.example)'), text('Корисні дані.'),
                   text('{"should_save":true,"fact":"Вивчає Python"}'))
-    result=agent.run_turn(client,'fake',store,FakeMemory(),{},[],'Знайди Python',events)
+    result=agent.run_turn(client,'fake',store,FakeMemory(),{},[],'Я вивчаю Python. Знайди Python',events)
     assert 'Корисні дані.' in result['reply'] and 'invented.example' not in result['reply']
     assert result['memory_proposal']=='Вивчає Python'
     assert sum(e['type']=='tool_call' and e['name']=='search_web' for e in events)==1

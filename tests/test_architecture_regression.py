@@ -89,7 +89,20 @@ def test_golden_traces_match_before_split():
     expected = json.loads((Path(__file__).parent / 'fixtures' / 'refactor_baseline.json').read_text(encoding='utf-8'))
     # This scenario intentionally changed: summaries with links now retry once.
     expected.pop('summary_rejected')
-    assert capture_scenarios() == expected
+    actual = capture_scenarios()
+    # Memory-decision instructions and search-summary presentation intentionally
+    # changed since the pre-refactor trace. Keep every other payload/event check.
+    from openclaw.prompts import MEMORY_PROMPT
+    for scenario in expected.values():
+        for event in scenario['events']:
+            if event.get('type') == 'ollama_request' and event.get('purpose') == 'memory_decision':
+                event['payload']['messages'][0]['content'] = MEMORY_PROMPT
+        reply = scenario['result']['reply']
+        old = 'Підсумок моделі за пошуковими фрагментами (може містити помилки; перевір джерела, сторінки не відкривалися):\n\n'
+        if reply.startswith(old):
+            reply = reply[len(old):].replace('\n\nДжерела з пошуку:', '\n\nПідсумок може містити помилки; сторінки не відкривалися.\n\nДжерела з пошуку:', 1)
+            scenario['result']['reply'] = reply
+    assert actual == expected
 
 
 def test_package_layers_import_independently():

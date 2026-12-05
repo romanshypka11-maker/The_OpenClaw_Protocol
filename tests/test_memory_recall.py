@@ -62,7 +62,7 @@ def test_two_reported_questions_use_only_memory_and_show_records(tmp_path,monkey
         result=agent.run_turn(client,'fake',Store(tmp_path/'db'),memory,
                               {'agent_role':'Викладач','instructions':'Українською'},[],question,events)
         assert memory.queries==[question] and memory.saved==[]
-        assert 'Ви вивчаєте Python' in result['reply'] and HITS[0]['text'].rstrip('.') in result['reply']
+        assert 'Ви вивчаєте Python' in result['reply'] and HITS[0]['text'].rstrip('.') not in result['reply']
         assert result['pending_action'] is None and result['memory_proposal'] is None
         assert len(client.payloads)==1 and client.payloads[0]['tools']==[]
         data=json.loads(client.payloads[0]['messages'][1]['content'])
@@ -102,7 +102,7 @@ def test_bad_model_response_never_runs_tools_and_preserves_records(tmp_path,monk
     client=Client(response); events=[]
     result=agent.run_turn(client,'fake',Store(tmp_path/'db'),Memory(),{},[],
                           'Що ти памятаєш про мене?',events)
-    assert 'Не вдалося сформувати' in result['reply'] and HITS[0]['text'].rstrip('.') in result['reply']
+    assert 'Не вдалося сформувати' in result['reply'] and HITS[0]['text'].rstrip('.') not in result['reply']
     assert any(e['type']=='memory_recall' and e['outcome']=='model_error' for e in events)
     assert not any(e['type']=='tool_call' for e in events)
 
@@ -113,9 +113,9 @@ def test_records_are_shown_as_untrusted_may_be_irrelevant_and_escaped(tmp_path):
     result=agent.run_turn(Client(text('Інформації про вподобання серед записів недостатньо.')),'fake',
                           Store(tmp_path/'db'),Memory(records),{},[],
                           'Які мої навчальні вподобання?',[])
-    assert 'можуть бути неточними або не стосуватися питання' in result['reply']
-    assert r'\[link\]' in result['reply'] and '<img' not in result['reply']
-    assert 'Possibly irrelevant fact' in result['reply']
+    assert 'Possibly irrelevant fact' not in result['reply'] and '<img' not in result['reply']
+    assert 'недостатньо' in result['reply']
+
 
 
 def test_mixed_search_request_stays_on_normal_path(tmp_path,monkeypatch):
@@ -146,7 +146,7 @@ def test_ui_memory_question_leaves_proactive_task_selection(tmp_path,monkeypatch
     at.chat_input[0].set_value('Що ти знаєш про мої навчальні вподобання?').run(timeout=30)
     assert not at.exception and not at.session_state.awaiting_task_choice
     assert 'Ви вивчаєте Python' in at.session_state.history[-1]['content']
-    assert HITS[0]['text'].rstrip('.') in at.session_state.history[-1]['content']
+    assert HITS[0]['text'].rstrip('.') not in at.session_state.history[-1]['content']
     assert any(e['type']=='memory_recall' and e['outcome']=='answered' for e in at.session_state.events)
     assert not any(e['type']=='tool_call' for e in at.session_state.events)
     st.cache_resource.clear()

@@ -152,10 +152,7 @@ def summarize_search_results(client, model, question, results, events, profile=N
             )
             content = _request_summary(client, retry_payload, events, 'search_summary_retry')
         emit(events, 'search_summary_ready', snippet_count=len(rows))
-        label = ('Підсумок моделі за пошуковими фрагментами та записами пам’яті' if records
-                 else 'Підсумок моделі за пошуковими фрагментами')
-        return (label + ' (може містити помилки; перевір джерела, сторінки не відкривалися):\n\n'
-                + content + '\n\n' + source_text)
+        return (content + '\n\nПідсумок може містити помилки; сторінки не відкривалися.\n\n' + source_text)
     except Exception as exc:
         emit(events, 'search_summary_failed', reason='invalid_output_or_model_error',
              error=f'{type(exc).__name__}: {str(exc)[:300]}')

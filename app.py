@@ -29,6 +29,7 @@ except Exception as exc:
 for k,v in {'history':[], 
             'events':[], 
             'pending_memory':None,
+            'memory_queue':[],
             'memory_notice':None,
             'memory_warning_indices':set(),
             'retrieval_warning':False,
@@ -89,26 +90,53 @@ def handle_confirmed_action(source, user_message):
     st.session_state.history.append({'role': 'assistant', 'content': result['reply']})
     st.session_state.pending_action = result['next_action']
     if result['completed_task']:
+        queue_completed_task_memory(result['completed_task'])
         update_proactive()
     return True
 
 
 
 def queue_memory_proposal(result, source_message):
-    """Keep one candidate visible until an explicit memory-button decision.
+    """Queue separate candidates without replacing an unresolved confirmation.
 
-    New candidates never silently replace a pending one; they are discarded and
-    recorded so the user can resolve the current candidate before retrying.
+    The queue is bounded and session-only; each entry still needs its own click.
     """
     fact = result.get('memory_proposal')
     if not fact:
         return
-    if st.session_state.pending_memory is not None:
-        emit(st.session_state.events, 'memory_proposal_skipped', reason='previous_proposal_pending')
-        st.session_state.memory_notice = ('Є нерозглянута пропозиція пам’яті. '
-                                          'Нову пропозицію не поставлено в чергу; спершу виріши попередню.')
+    candidate = {'fact':fact, 'source':source_message}
+    if st.session_state.pending_memory is None:
+        st.session_state.pending_memory = candidate
+    elif len(st.session_state.memory_queue) < 20:
+        st.session_state.memory_queue.append(candidate)
+        emit(st.session_state.events, 'memory_proposal_queued', queued=len(st.session_state.memory_queue))
+        st.session_state.memory_notice = 'Нову пропозицію пам’яті додано в чергу; кожна потребує окремого рішення.'
+    else:
+        emit(st.session_state.events, 'memory_proposal_skipped', reason='queue_full')
+        st.session_state.memory_notice = 'Черга пропозицій пам’яті заповнена; нову пропозицію не додано.'
+
+
+def queue_completed_task_memory(task):
+    """Propose the actual task transition; never write memory automatically."""
+    if not isinstance(task, dict) or not task.get('done') or not isinstance(task.get('title'), str):
         return
-    st.session_state.pending_memory = {'fact':fact, 'source':source_message}
+    title = task['title'].strip()
+    if not title:
+        return
+    fact = f'Користувач завершив задачу «{title}».'
+    # SQLite titles created by tools are bounded; guard older manually-created data.
+    if len(fact) > 500:
+        emit(st.session_state.events, 'memory_proposal_skipped', reason='completed_task_title_too_long')
+        st.session_state.memory_notice = 'Назва завершеної задачі надто довга для пропозиції пам’яті.'
+        return
+    emit(st.session_state.events, 'completed_task_memory_proposed', task_id=task.get('id'), fact=fact)
+    queue_memory_proposal({'memory_proposal':fact}, f"Підтверджено завершення задачі #{task.get('id')}: {title}")
+
+
+def advance_memory_proposal():
+    """Show the next candidate without accepting it."""
+    st.session_state.pending_memory = (st.session_state.memory_queue.pop(0)
+                                       if st.session_state.memory_queue else None)
 
 
 def confirm_memory_proposal():
@@ -123,10 +151,10 @@ def confirm_memory_proposal():
             raise ValueError('Invalid memory result')
         emit(st.session_state.events, 'memory_write', fact=fact, result=result, source='memory_confirmation_button')
         if result.get('saved'):
-            st.session_state.pending_memory = None
+            advance_memory_proposal()
             st.session_state.memory_notice = 'Факт збережено в пам’яті.'
         elif result.get('reason') == 'duplicate':
-            st.session_state.pending_memory = None
+            advance_memory_proposal()
             st.session_state.memory_notice = 'Такий факт уже є в пам’яті; новий запис не створено.'
         else:
             st.session_state.memory_notice = 'Не вдалося зберегти факт. Можна повторити або скасувати.'
@@ -150,6 +178,8 @@ def process_chat_message(prompt, proactive_dismissed=False):
     st.session_state.retrieval_warning = result['retrieval_failed']
     queue_memory_proposal(result, prompt)
     if result['completed_tasks']:
+        for task in result['completed_tasks']:
+            queue_completed_task_memory(task)
         update_proactive()
 
 
@@ -279,14 +309,16 @@ with chat_tab:
             with st.container(border=True):
                 st.caption('Пропозиція довгострокової пам’яті — перевір факт. Лише кнопка зберігає його; «так» у чаті не підтверджує пам’ять.')
                 st.text(st.session_state.pending_memory['fact'])
-                with st.expander('Повідомлення, з якого модель запропонувала факт'):
+                with st.expander('Джерело пропозиції'):
                     st.text(st.session_state.pending_memory['source'])
+                if st.session_state.memory_queue:
+                    st.caption(f"У черзі ще {len(st.session_state.memory_queue)} пропозицій.")
                 save_col, reject_col = st.columns(2)
                 if save_col.button('Зберегти факт', key='confirm_memory'):
                     confirm_memory_proposal()
                     st.rerun()
                 if reject_col.button('Не зберігати', key='reject_memory'):
-                    st.session_state.pending_memory = None
+                    advance_memory_proposal()
                     st.session_state.memory_notice = 'Факт не збережено.'
                     emit(st.session_state.events, 'memory_proposal_cancelled', source='memory_reject_button')
                     st.rerun()
@@ -418,6 +450,7 @@ with chat_tab:
             st.session_state.history=[]
             st.session_state.memory_warning_indices.clear()
             st.session_state.pending_memory = None
+            st.session_state.memory_queue = []
             st.session_state.memory_notice = None
             st.session_state.pending_action = None
             st.session_state.task_clarification = None
