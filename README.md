@@ -105,17 +105,33 @@ python -m pytest -q
 
 The tests use mocked LLM/embedding responses and temporary SQLite/Chroma stores. They verify persistence, tool validation, a tool loop and errors; they do **not** prove real local model quality or live web search. Test those separately.
 
-## Layout
+## Architecture and data flow
 
+The Streamlit UI owns the session history, pending confirmations and persistence interactions. For a chat turn it calls `agent.run_turn`, which retrieves memory, builds the bounded conversation, runs the Ollama tool loop, and hands the collected observations to the answer renderer. A separate local model request may propose a memory fact; only the UI confirmation writes it. Proactive help has its own proposal/confirmation flow. Both normal and proactive search share the same summary module.
+
+```text
+app.py                         # UI, session state, and user confirmations
+openclaw/agent.py              # turn orchestration, bounded tool loop
+openclaw/prompts.py            # prompt templates and system-message builder
+openclaw/events.py             # session event logging and message conversion
+openclaw/answer_renderer.py    # TurnEvidence and final evidence-based reply
+openclaw/task_intent.py        # direct command parsing and conservative write intent
+openclaw/task_results.py       # read-only task resolution and verified list display
+openclaw/task_proposals.py     # proactive suggestions and confirmed actions
+openclaw/response_guards.py    # unsupported claims and pseudo-call detection
+openclaw/recovery.py           # bounded retries for malformed tool responses
+openclaw/search_summary.py     # tool-free summary, URL checks, source rendering
+openclaw/memory_proposal.py    # model-based fact proposal, no persistence
+openclaw/memory.py             # Chroma + local Ollama embeddings
+openclaw/storage.py            # SQLite tasks and settings
+openclaw/tools.py              # tool schemas, validation, dispatch, web search
+openclaw/config.py             # configuration and tool/history limits
+tests/                         # offline tests and pre-refactor trace fixture
 ```
-app.py                 # Streamlit UI
-openclaw/agent.py      # Ollama requests, bounded decision loop, memory decision
-openclaw/tools.py      # Tool schemas, validation, dispatch, search
-openclaw/memory.py     # Chroma + local Ollama embeddings
-openclaw/storage.py    # SQLite tasks and settings
-openclaw/config.py     # configuration and limits
-tests/                 # offline tests with fakes
-```
+
+A normal turn follows **memory retrieval → agent model/tool loop → evidence-based answer → memory proposal**. Tool results are logged and passed back to the model; task writes proposed by the model remain pending until confirmation. The answer renderer uses task and search observations rather than trusting a model's claims. Explicit colon-style task commands and proactive confirmed actions have separate documented paths; they do not pretend to be model-selected tool calls. The UI executes confirmed actions and keeps state between Streamlit reruns. Modules have one-way imports: neither shared events nor task/search helpers import the agent loop. Some existing helper imports are re-exported by `openclaw.agent` for compatibility; new code should import helpers from their owning modules.
+
+`tests/test_architecture_regression.py` compares 11 scripted scenarios against sanitized pre-split traces, including Ollama payloads, responses, event ordering, task states and the search retry. These and the broader tests use fakes; they cannot prove identical model behavior or integration with real Ollama, Docker, or DDGS. A failed or rejected search summary still falls back to actual source links; the underlying cause of a user's recent failed summary remains uninvestigated until its event trace is reviewed.
 
 ## Known limitations / next steps
 

@@ -2,7 +2,9 @@
 import streamlit as st
 import ollama
 from openclaw import config
-from openclaw.agent import run_turn, emit, explicit_task_title, explicit_completion_id
+from openclaw.agent import run_turn
+from openclaw.events import emit
+from openclaw.task_intent import explicit_task_title, explicit_completion_id
 from openclaw.tools import execute_tool
 from openclaw.memory import MemoryStore
 from openclaw.storage import Store

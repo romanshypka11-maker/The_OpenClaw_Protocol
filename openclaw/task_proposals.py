@@ -6,7 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .agent import emit, to_dict, _suspect_unverified_answer, _looks_like_textual_search_call, summarize_search_results
+from .events import emit, to_dict
+from .response_guards import _suspect_unverified_answer, _looks_like_textual_search_call
+from .search_summary import summarize_search_results
 from .tools import execute_tool
 
 
