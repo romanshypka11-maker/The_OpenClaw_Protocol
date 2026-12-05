@@ -13,6 +13,8 @@ from .tools import execute_tool, tool_definitions, SCHEMAS
 from .events import emit, to_dict
 from .prompts import SYSTEM, MEMORY_PROMPT, SEARCH_SUMMARY_PROMPT, system_message
 from .memory_proposal import MemoryDecision, propose_memory
+from .memory_recall import is_explicit_memory_recall, answer_memory_recall
+from .intent_router import classify_intent
 from .task_intent import _has_explicit_task_write_request, explicit_task_title, explicit_completion_id
 from .task_results import _format_confirmed_task_actions, _normalize_title, _completion_proposal, _render_task_snapshot
 from .response_guards import _suspect_unverified_answer, _looks_like_textual_search_call, _looks_like_textual_tool_call
@@ -42,6 +44,25 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
     except Exception as e:
         retrieval_failed = True
         emit(events, 'memory_error', stage='retrieve', error=f'{type(e).__name__}: {str(e)[:300]}')
+    if is_explicit_memory_recall(user_text):
+        # A standalone recall question must not be diverted to unrelated tools.
+        # This path uses only the retrieved snapshot and never writes memory.
+        answer = answer_memory_recall(client, model, profile, user_text, hits,
+                                      retrieval_failed, events)
+        return {'reply': answer, 'pending_action': None, 'task_changed': False,
+                'completed_tasks': [], 'memory_saved': None, 'memory_proposal': None,
+                'retrieval_failed': retrieval_failed}
+    # The router only narrows clear memory-only requests. On errors, ambiguity,
+    # direct commands or disabled tools, preserve the normal agent/consent flow.
+    intent = None
+    if allow_tools and explicit_task_title(user_text) is None and explicit_completion_id(user_text) is None:
+        intent = classify_intent(client, model, user_text, history, events)
+    if intent is not None and intent.route == 'memory_only':
+        answer = answer_memory_recall(client, model, profile, user_text, hits,
+                                      retrieval_failed, events)
+        return {'reply': answer, 'pending_action': None, 'task_changed': False,
+                'completed_tasks': [], 'memory_saved': None, 'memory_proposal': None,
+                'retrieval_failed': retrieval_failed}
     system_content = system_message(profile, hits)
     if proactive_choice_dismissed:
         # This request is not a selection or approval of the earlier proactive prompt.
@@ -256,7 +277,7 @@ def run_turn(client, model, store, memory, profile, history, user_text, events, 
         is_direct=is_direct,
         skipped_search_in_batch=skipped_search_in_batch,
     )
-    answer = render_turn_answer(client, model, profile, user_text, events, answer, evidence_state)
+    answer = render_turn_answer(client, model, profile, user_text, events, answer, evidence_state, hits=hits, intent=intent)
 
     memory_saved = None  # Kept for compatibility; the UI confirms writes.
     memory_proposal = propose_memory(client, model, user_text, events)

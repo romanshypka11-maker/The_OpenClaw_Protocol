@@ -34,6 +34,46 @@ def web_search(query):
         rows = list(search.text(query, max_results=5))
     return [{'title': str(r.get('title', ''))[:250], 'url': str(r.get('href', '')), 'snippet': str(r.get('body', ''))[:500]} for r in rows]
 
+def _search_with_retry(query, search_fn):
+    """Run one search and retry once only after a DDGSException.
+
+    Each search_fn invocation uses the same validated query. Record only the
+    DDGS error type, not its raw message, which can contain sensitive URLs or
+    query data. A successful empty result is not an exception and is not retried.
+    """
+    from ddgs.exceptions import DDGSException
+
+    attempts = []
+    for number in (1, 2):
+        try:
+            results = search_fn(query)
+        except DDGSException as exc:
+            attempts.append({'attempt': number, 'status': 'error',
+                             'error_type': type(exc).__name__})
+            if number == 1:
+                continue
+            return {'status': 'error', 'message':
+                    f'Tool failed ({type(exc).__name__}); action was not confirmed.',
+                    'attempts': attempts}
+        except (ValidationError, ValueError) as exc:
+            # Preserve the pre-existing error contract for non-DDGS validation errors.
+            attempts.append({'attempt': number, 'status': 'error',
+                             'error_type': type(exc).__name__})
+            return {'status': 'error', 'message': f'Invalid arguments: {str(exc)[:500]}',
+                    'attempts': attempts}
+        except Exception as exc:
+            # Do not retry unexpected exceptions or expose provider internals.
+            attempts.append({'attempt': number, 'status': 'error',
+                             'error_type': type(exc).__name__})
+            return {'status': 'error', 'message':
+                    f'Tool failed ({type(exc).__name__}); action was not confirmed.',
+                    'attempts': attempts}
+        attempts.append({'attempt': number, 'status': 'success',
+                         'result_count': len(results) if isinstance(results, list) else None})
+        return {'status': 'success', 'results': results, 'attempts': attempts}
+    raise AssertionError('Unreachable bounded search retry state')
+
+
 def execute_tool(name, args, store, search_fn=web_search):
     if name not in SCHEMAS:
         return {'status':'error', 'message':f'Unknown tool: {name}. Use only registered tools.'}
@@ -45,7 +85,7 @@ def execute_tool(name, args, store, search_fn=web_search):
             task = store.mark_task_done(data['task_id'])
             return {'status':'success', 'task':task} if task else {'status':'error', 'message':'Task not found. Use list_tasks to find a valid task ID.'}
         if name == 'complete_task_by_title': return store.complete_task_by_title(data['title'])
-        if name == 'search_web': return {'status':'success', 'results':search_fn(data['query'])}
+        if name == 'search_web': return _search_with_retry(data['query'], search_fn)
     except (ValidationError, ValueError) as exc:
         return {'status':'error', 'message':f'Invalid arguments: {str(exc)[:500]}'}
     except Exception as exc:

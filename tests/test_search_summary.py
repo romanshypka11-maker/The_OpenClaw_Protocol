@@ -43,7 +43,7 @@ def test_direct_summary_is_tool_free_bounded_and_sources_from_actual_result():
 def test_unsafe_or_failed_summary_falls_back_to_real_sources(response):
     events=[]
     reply=agent.summarize_search_results(Client(response),'fake','Поясни списки',[RESULT],events)
-    assert 'не сформувала підсумок' in reply
+    assert 'підсумок не вдалося показати' in reply
     assert 'https://docs.example.org/list' in reply
     assert 'invented.example' not in reply and 'mark_task_done' not in reply
     assert any(e['type']=='search_summary_failed' for e in events)
@@ -91,7 +91,7 @@ def test_summary_failure_cannot_rewrite_successful_add_or_completion(tmp_path, m
     pending={'kind':'search_web','task_id':task['id'],'task_title':task['title'],'query':'погода'}
     response=task_proposals.execute_confirmed_action(pending,store,events,
         client=Client(calls(call('mark_task_done',{'task_id':task['id']}))),model='fake')
-    assert 'не сформувала підсумок' in response['reply']
+    assert 'підсумок не вдалося показати' in response['reply']
     assert response['next_action']['kind']=='mark_task_done'
     assert not store.get_task(task['id'])['done']
     assert not any(e['type']=='tool_call' and e.get('name')=='mark_task_done' for e in events)
@@ -132,7 +132,7 @@ def test_model_failure_after_search_keeps_actual_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(agent,'execute_tool',lambda *a: RESULT)
     client=Client(calls(call('search_web',{'query':'python list'})),RuntimeError('offline'),mem())
     result=agent.run_turn(client,'fake',store,FakeMemory(),{},[],'Знайди Python',events)
-    assert 'не сформувала підсумок' in result['reply'] and 'https://docs.example.org/list' in result['reply']
+    assert 'підсумок не вдалося показати' in result['reply'] and 'https://docs.example.org/list' in result['reply']
     assert not any(e.get('purpose')=='search_summary' for e in events)
     assert any(e['type']=='ollama_error' for e in events)
 
